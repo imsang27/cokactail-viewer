@@ -44,6 +44,7 @@ Capture is off only in the cases below. The current state is shown under the win
 
 - **This Mac → host:** `⌘V` is captured for the host too, and then the app performs a real paste in the page. The viewer's clipboard sync therefore behaves exactly as it does in Chrome.
 - **Host → this Mac:** the page's `navigator.clipboard.writeText` is received by the app and written to the system clipboard. Only requests from the connected host's page are honoured.
+- **Reading this Mac's clipboard:** when the host's clipboard changes, the page reads this Mac's clipboard text to keep the two in step. The app answers that read itself. Left to WebKit, a scripted clipboard read shows a small "Paste" button and freezes the whole page, picture included, until it is clicked, which cannot be done from the keyboard while every key goes to the host.
 
 ## When the picture freezes
 

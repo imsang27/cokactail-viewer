@@ -27,6 +27,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         content.add(bridge, name: PageBridge.stateHandler)
         content.add(bridge, name: PageBridge.clipboardHandler)
         content.add(bridge, name: PageBridge.statsHandler)
+        content.addScriptMessageHandler(bridge, contentWorld: .page, name: PageBridge.clipboardReadHandler)
         content.addUserScript(WKUserScript(source: StreamMonitor.script,
                                            injectionTime: .atDocumentStart, forMainFrameOnly: true))
         content.addUserScript(WKUserScript(source: PageBridge.clipboardScript,
@@ -209,6 +210,23 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
             let page = (result as? String) ?? error.map { "error: \($0.localizedDescription)" } ?? "no result"
             Log.write("login form shown: \(before) webViewFirstResponder=\(accepted) page[\(page)]")
         }
+    }
+
+    /// True for a message from the main frame of the host page this window is connected to.
+    func isConnectedHostPage(_ message: WKScriptMessage) -> Bool {
+        message.frameInfo.isMainFrame && isCurrentOrigin(message.frameInfo.securityOrigin)
+    }
+
+    /// This Mac's clipboard as plain text, for the host page's clipboard sync. Only the
+    /// length is logged, never the text.
+    func localClipboardText() -> String {
+        let text = NSPasteboard.general.string(forType: .string) ?? ""
+        guard text.utf8.count <= 16 * 1024 * 1024 else {
+            Log.write("clipboard read by page: text too large, returned empty")
+            return ""
+        }
+        Log.write("clipboard read by page: \(text.utf8.count) bytes")
+        return text
     }
 
     private func isCurrentOrigin(_ origin: WKSecurityOrigin) -> Bool {
@@ -397,9 +415,10 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
 
 /// Messages from the viewer page. Held strongly by WKUserContentController, so it only
 /// keeps a weak reference back to the controller.
-final class PageBridge: NSObject, WKScriptMessageHandler {
+final class PageBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     static let stateHandler = "trvState"
     static let clipboardHandler = "trvClipboard"
+    static let clipboardReadHandler = "trvClipboardRead"
     static let statsHandler = "trvStats"
 
     weak var owner: ViewerController?
@@ -410,6 +429,16 @@ final class PageBridge: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         owner?.handleBridgeMessage(message)
+    }
+
+    /// The page asking for this Mac's clipboard text (see `clipboardScript`).
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        guard message.name == Self.clipboardReadHandler, let owner, owner.isConnectedHostPage(message) else {
+            replyHandler(nil, "NotAllowedError")
+            return
+        }
+        replyHandler(owner.localClipboardText(), nil)
     }
 
     /// Reports whether the remote screen is in front: the viewer is shown and the
@@ -470,8 +499,18 @@ final class PageBridge: NSObject, WKScriptMessageHandler {
     })()
     """
 
-    /// Lets the viewer copy host clipboard text to this Mac without a user gesture
-    /// (keys reach the page as synthetic events, which WebKit does not count as one).
+    /// Routes the page's clipboard access through the app instead of WebKit.
+    ///
+    /// Writing: keys reach the page as synthetic events, which WebKit does not count as a
+    /// user gesture, so `writeText` would be refused.
+    ///
+    /// Reading: when the host's clipboard changes, the page reads this Mac's clipboard to
+    /// compare. WebKit answers a scripted read by showing a small "Paste" button and
+    /// blocking the whole page until it is clicked: the picture and the page's timers
+    /// stop while decoding carries on, and with every key going to the host the button
+    /// cannot be dismissed from the keyboard. So `readText` asks the app, and `read` is
+    /// removed so the page falls back to `readText`. Pasting with Cmd+V is unaffected; it
+    /// is a real paste event that carries images and files.
     static let clipboardScript = """
     (function () {
       var handlers = window.webkit && window.webkit.messageHandlers;
@@ -480,11 +519,19 @@ final class PageBridge: NSObject, WKScriptMessageHandler {
         handlers.trvClipboard.postMessage({ text: String(text) });
         return Promise.resolve();
       };
+      var readText = function () {
+        if (!handlers.trvClipboardRead) return Promise.reject(new DOMException('Clipboard read is not available', 'NotAllowedError'));
+        return handlers.trvClipboardRead.postMessage({}).then(function (text) {
+          return typeof text === 'string' ? text : '';
+        });
+      };
       try {
         if (navigator.clipboard) {
           Object.defineProperty(navigator.clipboard, 'writeText', { value: writeText, configurable: true });
+          Object.defineProperty(navigator.clipboard, 'readText', { value: readText, configurable: true });
+          Object.defineProperty(navigator.clipboard, 'read', { value: undefined, configurable: true });
         } else {
-          Object.defineProperty(navigator, 'clipboard', { value: { writeText: writeText }, configurable: true });
+          Object.defineProperty(navigator, 'clipboard', { value: { writeText: writeText, readText: readText }, configurable: true });
         }
       } catch (e) {}
     })();
