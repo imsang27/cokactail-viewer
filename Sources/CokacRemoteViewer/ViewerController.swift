@@ -6,6 +6,8 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     let webView: WKWebView
     private var currentURL: URL?
     private var showingError = false
+    /// The host's sign-in form is on screen (reported by the page bridge).
+    private var loginShowing = false
     private var fullscreenObservation: NSKeyValueObservation?
 
     override init() {
@@ -61,7 +63,11 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { Log.write("window failed to enter full screen") }
     func windowWillExitFullScreen(_ notification: Notification) { Log.write("window will exit full screen") }
     func windowDidExitFullScreen(_ notification: Notification) { Log.write("window did exit full screen") }
-    func windowDidBecomeKey(_ notification: Notification) { Log.write("viewer window became key") }
+    func windowDidBecomeKey(_ notification: Notification) {
+        Log.write("viewer window became key")
+        // Coming back from another app, put the caret back in the sign-in field.
+        if loginShowing { focusLoginField() }
+    }
     func windowDidResignKey(_ notification: Notification) { Log.write("viewer window resigned key") }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -175,7 +181,9 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
             if let remote = body["remote"] as? Bool {
                 KeyCapture.shared.setRemoteShowing(remote)
             }
-            if body["login"] as? Bool == true { focusLoginField() }
+            let login = body["login"] as? Bool == true
+            loginShowing = login
+            if login { focusLoginField() }
         case PageBridge.clipboardHandler:
             if let text = body["text"] as? String, text.utf8.count <= 16 * 1024 * 1024 {
                 let pasteboard = NSPasteboard.general
@@ -287,6 +295,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         Log.write("navigation started: \(webView.url?.host ?? "?")")
+        loginShowing = false
         KeyCapture.shared.setRemoteShowing(false)
     }
 
@@ -472,6 +481,21 @@ final class PageBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandler
           if (e.target && e.target.id === 'authToken') note(name + ' ' + where());
         }, true);
       });
+      // The host page keeps a hidden text field for touch keyboards and resets its caret
+      // whenever input is released, for example when this window loses focus. In WebKit,
+      // setSelectionRange() on a field that is not focused moves focus to it, so after one
+      // switch away the hidden field held the focus and took it back on every click: the
+      // sign-in field could no longer be typed into. Leave the caret alone unless the
+      // field really is the focused one.
+      (function () {
+        var field = document.getElementById('softKeyboard');
+        if (!field || typeof field.setSelectionRange !== 'function') return;
+        var original = field.setSelectionRange;
+        field.setSelectionRange = function () {
+          if (document.activeElement !== field) return;
+          return original.apply(field, arguments);
+        };
+      })();
       report();
       new MutationObserver(report).observe(document.documentElement, {
         subtree: true, attributes: true, attributeFilter: ['hidden']
