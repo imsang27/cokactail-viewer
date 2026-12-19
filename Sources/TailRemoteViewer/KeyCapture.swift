@@ -1,0 +1,413 @@
+import AppKit
+import ApplicationServices
+import Carbon
+import Darwin
+
+/// Takes the keyboard away from macOS while the remote screen is in front.
+///
+/// "Armed" means: Accessibility granted, this app frontmost, the viewer is showing the
+/// remote screen (not the access-token form), and no local dialog of this app is open. While armed, a HID-level event tap consumes every keyboard event (keys, modifiers,
+/// Caps Lock, Fn, media keys) before WindowServer acts on it, and KeyRouter decides what to
+/// forward to the host. The single exception is ⌃⌥⇧⌘⎋: it hands the keyboard back to macOS
+/// and hides the app; activating the app again re-arms capture.
+///
+/// All state is touched on the main thread: the tap's run loop source lives on the main run
+/// loop, and every other caller is main-thread UI code.
+final class KeyCapture: @unchecked Sendable {
+    static let shared = KeyCapture()
+    static let releaseChordLabel = "⌃⌥⇧⌘⎋"
+
+    enum Status {
+        case needsPermission
+        case secureInputBlocked
+        case armed
+        case localScreen
+        case released
+        case inactive
+    }
+
+    /// Receives a JavaScript snippet to run in the viewer page.
+    var onForward: ((String) -> Void)?
+    /// Asks the web view to perform a native paste (keeps the viewer's clipboard sync).
+    var onNativePaste: (() -> Void)?
+    /// The release chord was pressed: give focus back to macOS.
+    var onRelease: (() -> Void)?
+    var onStateChange: (() -> Void)?
+
+    private(set) var armed = false
+    private(set) var secureInputBlocked = false
+    var tapInstalled: Bool { tap != nil }
+
+    private var router = KeyRouter()
+    private var appActive = false
+    private var remoteShowing = false
+    private var released = false
+    private var suspendCount = 0
+    private var tap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+
+    private static let systemDefinedType: UInt32 = 14 // NX_SYSDEFINED
+    private static let auxControlButtonsSubtype: Int16 = 8 // NX_SUBTYPE_AUX_CONTROL_BUTTONS
+
+    var status: Status {
+        if tap == nil { return .needsPermission }
+        if armed { return secureInputBlocked ? .secureInputBlocked : .armed }
+        if released { return .released }
+        if appActive && (!remoteShowing || suspendCount > 0) { return .localScreen }
+        return .inactive
+    }
+
+    private init() {}
+
+    // MARK: - Lifecycle
+
+    /// Installs the event tap once Accessibility permission is granted.
+    @discardableResult
+    func installTapIfPossible(prompt: Bool) -> Bool {
+        if tap != nil { return true }
+        let options = ["AXTrustedCheckOptionPrompt": prompt] as CFDictionary
+        guard AXIsProcessTrustedWithOptions(options) else {
+            if prompt { Log.write("accessibility not granted: event tap not installed, keys stay local") }
+            return false
+        }
+
+        let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue)
+            | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+            | (CGEventMask(1) << CGEventType.flagsChanged.rawValue)
+            | (CGEventMask(1) << Self.systemDefinedType)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        // The HID tap sits where events enter WindowServer, before any system shortcut is
+        // matched. The session tap is a fallback; system shortcuts are also switched off
+        // while armed (SymbolicHotKeys), so either way macOS does not act on them.
+        let hidPort = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                        eventsOfInterest: mask, callback: keyCaptureTapCallback, userInfo: refcon)
+        let port = hidPort
+            ?? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                 eventsOfInterest: mask, callback: keyCaptureTapCallback, userInfo: refcon)
+        guard let port else {
+            Log.write("event tap creation failed (HID and session)")
+            return false
+        }
+        Log.write("event tap installed at \(hidPort != nil ? "HID" : "session") level, appActive=\(appActive)")
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: appActive)
+        tap = port
+        runLoopSource = source
+        update()
+        return true
+    }
+
+    /// Periodic check: re-enables a tap macOS switched off and notices Secure Event Input
+    /// (another app's secure keyboard entry blinds every event tap).
+    func checkHealth() {
+        if let port = tap, appActive, !CGEvent.tapIsEnabled(tap: port) {
+            CGEvent.tapEnable(tap: port, enable: true)
+        }
+        let blocked = IsSecureEventInputEnabled()
+        if blocked != secureInputBlocked {
+            Log.write("secure event input \(blocked ? "ON (taps cannot see keys)" : "off")")
+            secureInputBlocked = blocked
+            onStateChange?()
+        }
+    }
+
+    /// The tap only runs while this app is frontmost: other apps' keystrokes never pass
+    /// through this process. Going to the back first lets go of everything held on the host.
+    func setAppActive(_ active: Bool) {
+        if active != appActive { Log.write("app \(active ? "active" : "inactive")") }
+        appActive = active
+        if active {
+            released = false
+        } else {
+            for forward in router.releaseHeldKeys() {
+                send(forward, flags: [])
+            }
+            router.forgetSwallowedKeys()
+        }
+        if let port = tap {
+            CGEvent.tapEnable(tap: port, enable: active)
+        }
+        update()
+    }
+
+    /// Whether the page shows the remote screen (reported by the page bridge).
+    func setRemoteShowing(_ showing: Bool) {
+        if showing != remoteShowing { Log.write("remote screen \(showing ? "showing" : "not showing")") }
+        remoteShowing = showing
+        update()
+    }
+
+    /// Hands the keyboard to a local dialog (connect sheet, open panel, alert) while it is open.
+    func beginSuspend(_ reason: String) {
+        suspendCount += 1
+        Log.write("local dialog opened: \(reason) (suspend=\(suspendCount))")
+        update()
+    }
+
+    func endSuspend(_ reason: String) {
+        suspendCount = max(0, suspendCount - 1)
+        Log.write("local dialog closed: \(reason) (suspend=\(suspendCount))")
+        update()
+    }
+
+    /// Restores system shortcuts. Call on quit.
+    func shutdown() {
+        armed = false
+        SymbolicHotKeys.restore()
+    }
+
+    /// Re-enables shortcuts a previous run left disabled (crash or force quit).
+    func restoreLeftovers() {
+        SymbolicHotKeys.restore()
+    }
+
+    private func update() {
+        let shouldArm = tap != nil && appActive && remoteShowing && suspendCount == 0 && !released
+        if shouldArm != armed {
+            Log.write("armed=\(shouldArm) (tap=\(tap != nil) appActive=\(appActive) remoteShowing=\(remoteShowing) suspend=\(suspendCount) released=\(released))")
+            armed = shouldArm
+            let capsOn = CGEventSource.flagsState(.hidSystemState).contains(.maskAlphaShift)
+            router.setArmed(shouldArm, capsLockOn: capsOn)
+            if shouldArm {
+                SymbolicHotKeys.disable()
+            } else {
+                SymbolicHotKeys.restore()
+            }
+        }
+        onStateChange?()
+    }
+
+    private func releaseToMacOS() {
+        Log.write("release chord: handing keyboard back to macOS")
+        // Let go of everything still held on the host (the chord's own modifiers included).
+        for forward in router.releaseHeldKeys() {
+            send(forward, flags: [])
+        }
+        released = true
+        update()
+        onRelease?()
+    }
+
+    // MARK: - Event handling
+
+    fileprivate func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(event)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            Log.write("event tap disabled by macOS (\(type == .tapDisabledByTimeout ? "timeout" : "user input")), re-enabling=\(appActive)")
+            if let port = tap, appActive { CGEvent.tapEnable(tap: port, enable: true) }
+            return pass
+        }
+
+        let flags = KeyRouter.Flags(rawValue: event.flags.rawValue)
+        let routed: KeyRouter.Event
+        switch type {
+        case .keyDown:
+            routed = .keyDown(keyCode: event.getIntegerValueField(.keyboardEventKeycode),
+                              isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
+        case .keyUp:
+            routed = .keyUp(keyCode: event.getIntegerValueField(.keyboardEventKeycode))
+        case .flagsChanged:
+            routed = .flagsChanged(keyCode: event.getIntegerValueField(.keyboardEventKeycode))
+        default:
+            guard type.rawValue == Self.systemDefinedType else { return pass }
+            guard let media = Self.mediaKey(from: event) else {
+                // Other system-defined events (power button, ...) are not keyboard keys.
+                return pass
+            }
+            routed = media
+        }
+
+        let outcome = router.route(routed, flags: flags)
+        if Self.shouldLog(routed, flags: flags) {
+            Log.write("key \(routed) flags=0x\(String(flags.rawValue, radix: 16)) armed=\(armed) consume=\(outcome.consume) forwards=\(outcome.forwards.map { ($0.down ? "+" : "-") + $0.entry.code })")
+        }
+        for forward in outcome.forwards {
+            send(forward, flags: flags)
+        }
+        if outcome.nativePaste {
+            onNativePaste?()
+        }
+        if outcome.release {
+            releaseToMacOS()
+        }
+        return outcome.consume ? nil : pass
+    }
+
+    /// Logged: Cmd/Ctrl chords, modifier and media keys. Plain typing is never written to
+    /// the log file (it may be a password typed on the host).
+    private static func shouldLog(_ event: KeyRouter.Event, flags: KeyRouter.Flags) -> Bool {
+        switch event {
+        case .flagsChanged, .media:
+            return true
+        case .keyDown, .keyUp:
+            return flags.contains(.command) || flags.contains(.control)
+        }
+    }
+
+    private static func mediaKey(from event: CGEvent) -> KeyRouter.Event? {
+        guard let nsEvent = NSEvent(cgEvent: event),
+              nsEvent.subtype.rawValue == auxControlButtonsSubtype else { return nil }
+        let data = nsEvent.data1
+        let nxKey = (data & 0xFFFF_0000) >> 16
+        let state = (data & 0xFF00) >> 8
+        let isRepeat = (data & 0x1) != 0
+        switch state {
+        case 0x0A: return .media(nxKey: nxKey, down: true, isRepeat: isRepeat)
+        case 0x0B: return .media(nxKey: nxKey, down: false, isRepeat: false)
+        default: return nil
+        }
+    }
+
+    private func send(_ forward: KeyRouter.Forward, flags: KeyRouter.Flags) {
+        guard let onForward else { return }
+        let entry = forward.entry
+        let shift = flags.contains(.shift)
+        let payload: [String: Any] = [
+            "type": forward.down ? "keydown" : "keyup",
+            "code": entry.code,
+            "key": shift ? (entry.shiftedKey ?? entry.key) : entry.key,
+            "keyCode": entry.legacyKeyCode,
+            "location": entry.location,
+            "repeat": forward.isRepeat,
+            "meta": flags.contains(.command),
+            "ctrl": flags.contains(.control),
+            "alt": flags.contains(.option),
+            "shift": shift,
+            "caps": flags.contains(.capsLock),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        onForward(Self.dispatchFunction + "(" + json + ");")
+    }
+
+    /// Dispatches the key on the viewer's stage (focusing it first, so the viewer's own
+    /// paste capture and focus checks behave exactly as for a typed key). The viewer reads
+    /// `code` and the modifier flags, so the synthetic event is equivalent to a real one.
+    private static let dispatchFunction =
+        "(function(p){var s=document.getElementById('stage'),a=document.activeElement,t;"
+        + "if(s){if(!(a&&s.contains(a))){try{s.focus({preventScroll:true});}catch(e){}a=document.activeElement;}"
+        + "t=(a&&s.contains(a))?a:s;}else{t=a||document.body;}if(!t)return;"
+        + "t.dispatchEvent(new KeyboardEvent(p.type,{code:p.code,key:p.key,keyCode:p.keyCode,which:p.keyCode,"
+        + "location:p.location,repeat:p.repeat,metaKey:p.meta,ctrlKey:p.ctrl,altKey:p.alt,shiftKey:p.shift,"
+        + "modifierCapsLock:p.caps,bubbles:true,cancelable:true,composed:true}));})"
+}
+
+private func keyCaptureTapCallback(
+    proxy: CGEventTapProxy,
+    type: CGEventType,
+    event: CGEvent,
+    refcon: UnsafeMutableRawPointer?
+) -> Unmanaged<CGEvent>? {
+    guard let refcon else { return Unmanaged.passUnretained(event) }
+    let capture = Unmanaged<KeyCapture>.fromOpaque(refcon).takeUnretainedValue()
+    return capture.handle(type: type, event: event)
+}
+
+// MARK: - System shortcuts
+
+/// Turns off macOS "symbolic hot keys" (Cmd+Tab, Spotlight, Mission Control, Spaces,
+/// screenshots, input source switching, ...) while armed, through the private CoreGraphics
+/// call AltTab also uses. This backs up the HID tap. Only shortcuts that were enabled are
+/// turned off. The ids are persisted (undone at next launch after a hard kill) and kept in
+/// a fixed buffer so a crash signal handler can undo them immediately.
+enum SymbolicHotKeys {
+    fileprivate typealias SetEnabledFn = @convention(c) (UInt32, Bool) -> Int32
+    private typealias IsEnabledFn = @convention(c) (UInt32) -> Bool
+
+    private static let skyLight = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+
+    private static func symbol<T>(_ name: String, as type: T.Type) -> T? {
+        var pointer: UnsafeMutableRawPointer?
+        if let handle = Self.skyLight { pointer = dlsym(handle, name) }
+        if pointer == nil { pointer = dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) } // RTLD_DEFAULT
+        guard let pointer else { return nil }
+        return unsafeBitCast(pointer, to: type)
+    }
+
+    fileprivate static let setEnabledFn = symbol("CGSSetSymbolicHotKeyEnabled", as: SetEnabledFn.self)
+    private static let isEnabledFn = symbol("CGSIsSymbolicHotKeyEnabled", as: IsEnabledFn.self)
+
+    /// com.apple.symbolichotkeys ids.
+    private static let ids: [UInt32] = [
+        1, 2, 6, 27,                    // Cmd+Tab, Cmd+Shift+Tab, Cmd+`, next window
+        64, 65,                         // Spotlight, Finder search
+        32, 33, 34, 35, 36, 37,         // Mission Control, app windows, show desktop
+        79, 80, 81, 82,                 // Ctrl+Left/Right spaces
+        118, 119, 120, 121, 122, 123, 124, 125, 126, // Ctrl+1...9 desktops
+        60, 61,                         // input source switching (Ctrl+Space)
+        28, 29, 30, 31, 184,            // screenshots
+        160, 162, 163, 175,             // Launchpad, accessibility panel, Notification Center, Do Not Disturb
+    ]
+    private static let defaultsKey = "disabledSymbolicHotKeys"
+
+    /// Fixed buffer read by the crash handler (no allocation or locks inside a signal handler).
+    fileprivate static let crashBuffer = UnsafeMutablePointer<UInt32>.allocate(capacity: 64)
+    fileprivate static var crashCount = 0
+
+    /// Touches the lazily initialised statics so the crash handler never initialises them.
+    static func prepare() {
+        _ = setEnabledFn
+        _ = isEnabledFn
+        _ = crashBuffer
+        crashCount = 0
+    }
+
+    static func disable() {
+        guard let setEnabled = Self.setEnabledFn, let isEnabled = Self.isEnabledFn else {
+            Log.write("CGSSetSymbolicHotKeyEnabled unavailable (set=\(setEnabledFn != nil) is=\(isEnabledFn != nil))")
+            return
+        }
+        let defaults = UserDefaults.standard
+        var disabled = Set(defaults.array(forKey: defaultsKey) as? [Int] ?? [])
+        var failed: [UInt32] = []
+        for id in ids where isEnabled(id) {
+            if setEnabled(id, false) == 0 { disabled.insert(Int(id)) } else { failed.append(id) }
+        }
+        Log.write("symbolic hot keys disabled=\(disabled.sorted()) failed=\(failed) cmdTabStillEnabled=\(isEnabled(1))")
+        defaults.set(Array(disabled), forKey: defaultsKey)
+        defaults.synchronize()
+        crashCount = 0
+        for id in disabled.prefix(64) {
+            crashBuffer[crashCount] = UInt32(id)
+            crashCount += 1
+        }
+    }
+
+    static func restore() {
+        crashCount = 0
+        let defaults = UserDefaults.standard
+        let disabled = defaults.array(forKey: defaultsKey) as? [Int] ?? []
+        guard !disabled.isEmpty else { return }
+        guard let setEnabled = Self.setEnabledFn else { return }
+        for id in disabled { _ = setEnabled(UInt32(id), true) }
+        defaults.removeObject(forKey: defaultsKey)
+        defaults.synchronize()
+    }
+
+    fileprivate static func restoreFromSignalHandler() {
+        guard let setEnabled = setEnabledFn else { return }
+        var index = 0
+        while index < crashCount {
+            _ = setEnabled(crashBuffer[index], true)
+            index += 1
+        }
+        crashCount = 0
+    }
+}
+
+/// Re-enables system shortcuts on a crash, then lets the crash proceed.
+enum CrashGuard {
+    static func install() {
+        SymbolicHotKeys.prepare()
+        for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE] {
+            signal(sig, crashGuardSignalHandler)
+        }
+    }
+}
+
+private func crashGuardSignalHandler(_ sig: Int32) {
+    SymbolicHotKeys.restoreFromSignalHandler()
+    signal(sig, SIG_DFL)
+    raise(sig)
+}

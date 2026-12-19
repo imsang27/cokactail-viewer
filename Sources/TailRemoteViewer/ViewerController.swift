@@ -1,0 +1,440 @@
+import AppKit
+import WebKit
+
+final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
+    let window: NSWindow
+    let webView: WKWebView
+    private var currentURL: URL?
+    private var showingError = false
+    private var fullscreenObservation: NSKeyValueObservation?
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.preferences.isElementFullscreenEnabled = true
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.websiteDataStore = .default()
+
+        let frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        webView = WKWebView(frame: frame, configuration: config)
+        window = NSWindow(contentRect: frame,
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        super.init()
+
+        let bridge = PageBridge(owner: self)
+        let content = config.userContentController
+        content.add(bridge, name: PageBridge.stateHandler)
+        content.add(bridge, name: PageBridge.clipboardHandler)
+        content.add(bridge, name: PageBridge.statsHandler)
+        content.addUserScript(WKUserScript(source: StreamMonitor.script,
+                                           injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        content.addUserScript(WKUserScript(source: PageBridge.clipboardScript,
+                                           injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        content.addUserScript(WKUserScript(source: PageBridge.stateScript,
+                                           injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsMagnification = false
+        if #available(macOS 13.3, *) {
+            webView.isInspectable = true
+        }
+
+        window.title = "TailRemote Viewer"
+        window.contentView = webView
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        window.center()
+        _ = window.setFrameAutosaveName("TailRemoteViewerWindow")
+
+        fullscreenObservation = webView.observe(\.fullscreenState, options: [.new]) { webView, _ in
+            Log.write("element full screen state=\(webView.fullscreenState.rawValue) (0 none, 1 entering, 2 in, 3 exiting), window=\(webView.window?.className ?? "nil") key=\(webView.window?.isKeyWindow ?? false)")
+        }
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) { Log.write("window will enter full screen") }
+    func windowDidEnterFullScreen(_ notification: Notification) { Log.write("window did enter full screen") }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { Log.write("window failed to enter full screen") }
+    func windowWillExitFullScreen(_ notification: Notification) { Log.write("window will exit full screen") }
+    func windowDidExitFullScreen(_ notification: Notification) { Log.write("window did exit full screen") }
+    func windowDidBecomeKey(_ notification: Notification) { Log.write("viewer window became key") }
+    func windowDidResignKey(_ notification: Notification) { Log.write("viewer window resigned key") }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        Log.write("viewer visible=\(window.occlusionState.contains(.visible)) minimized=\(window.isMiniaturized)")
+    }
+
+    // MARK: - Public
+
+    func showWindow() {
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(webView)
+    }
+
+    func load(_ url: URL) {
+        currentURL = url
+        RecentHosts.add(url)
+        KeyCapture.shared.setRemoteShowing(false)
+        window.title = "TailRemote Viewer — " + (url.host ?? url.absoluteString)
+        webView.load(URLRequest(url: url))
+        window.makeFirstResponder(webView)
+    }
+
+    func reload() {
+        if let currentURL {
+            load(currentURL)
+        } else {
+            promptConnect()
+        }
+    }
+
+    func evaluate(_ script: String) {
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    /// Performs a real paste in the page so the viewer receives a native `paste` event
+    /// with this Mac's clipboard (its Cmd+V clipboard sync waits for that event).
+    func pasteFromLocalClipboard() {
+        // In WebKit element full screen the web view lives in another window, so use its own.
+        if let host = webView.window {
+            let responder = host.firstResponder as? NSView
+            if responder == nil || !(responder === webView || responder!.isDescendant(of: webView)) {
+                host.makeFirstResponder(webView)
+            }
+        }
+        NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+    }
+
+    func showCaptureState(_ status: KeyCapture.Status) {
+        let chord = KeyCapture.releaseChordLabel
+        switch status {
+        case .needsPermission:
+            window.subtitle = "⚠︎ 손쉬운 사용 권한 필요 — 지금은 키가 이 Mac에서 처리됨"
+        case .secureInputBlocked:
+            window.subtitle = "⚠︎ 다른 앱이 보안 키보드 입력을 켜서 키를 가로챌 수 없음"
+        case .armed:
+            window.subtitle = "모든 키 → 호스트 · \(chord): Mac으로 돌아가기"
+        case .localScreen:
+            window.subtitle = "연결 화면 또는 대화상자 — 키는 이 Mac에서 처리"
+        case .released:
+            window.subtitle = "\(chord)로 해제됨 — 이 창을 다시 클릭하면 캡처"
+        case .inactive:
+            window.subtitle = "이 창이 앞에 오면 모든 키를 호스트로 보냄"
+        }
+    }
+
+    /// Accepts "my-mac.tailnet.ts.net", "my-mac.tailnet.ts.net:7443" or a full URL.
+    static func normalize(_ raw: String) -> URL? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if !text.contains("://") { text = "https://" + text }
+        guard var components = URLComponents(string: text),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = components.host, !host.isEmpty else { return nil }
+        if components.port == nil && scheme == "https" { components.port = 7443 }
+        if components.path.isEmpty { components.path = "/" }
+        return components.url
+    }
+
+    func promptConnect() {
+        let alert = NSAlert()
+        alert.messageText = "TailRemote 호스트에 연결"
+        alert.informativeText = "호스트 주소를 입력하세요.\n예: my-mac.your-tailnet.ts.net (포트를 생략하면 :7443)"
+        let field = NSComboBox(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
+        field.addItems(withObjectValues: RecentHosts.list)
+        field.stringValue = currentURL?.absoluteString ?? RecentHosts.list.first ?? ""
+        field.completes = true
+        alert.accessoryView = field
+        alert.addButton(withTitle: "연결")
+        alert.addButton(withTitle: "취소")
+        alert.window.initialFirstResponder = field
+
+        KeyCapture.shared.beginSuspend("connect prompt")
+        let response = alert.runModal()
+        KeyCapture.shared.endSuspend("connect prompt")
+        guard response == .alertFirstButtonReturn else { return }
+
+        guard let url = Self.normalize(field.stringValue) else {
+            let error = NSAlert()
+            error.messageText = "주소를 이해하지 못했습니다"
+            error.informativeText = field.stringValue
+            KeyCapture.shared.beginSuspend("bad address alert")
+            error.runModal()
+            KeyCapture.shared.endSuspend("bad address alert")
+            promptConnect()
+            return
+        }
+        load(url)
+    }
+
+    // MARK: - Page bridge
+
+    func handleBridgeMessage(_ message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, isCurrentOrigin(message.frameInfo.securityOrigin),
+              let body = message.body as? [String: Any] else { return }
+        switch message.name {
+        case PageBridge.stateHandler:
+            if let remote = body["remote"] as? Bool {
+                KeyCapture.shared.setRemoteShowing(remote)
+            }
+        case PageBridge.clipboardHandler:
+            if let text = body["text"] as? String, text.utf8.count <= 16 * 1024 * 1024 {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
+            }
+        case PageBridge.statsHandler:
+            if let line = body["line"] as? String { Log.write("stream " + String(line.prefix(1200))) }
+        default:
+            break
+        }
+    }
+
+    private func isCurrentOrigin(_ origin: WKSecurityOrigin) -> Bool {
+        guard let currentURL, let scheme = currentURL.scheme?.lowercased(),
+              let host = currentURL.host?.lowercased() else { return false }
+        let defaultPort = scheme == "https" ? 443 : 80
+        let originPort = origin.port == 0 ? defaultPort : origin.port
+        return origin.`protocol`.lowercased() == scheme
+            && origin.host.lowercased() == host
+            && originPort == (currentURL.port ?? defaultPort)
+    }
+
+    // MARK: - Navigation policy
+
+    private func isSameOrigin(_ url: URL) -> Bool {
+        guard let currentURL else { return true }
+        func port(_ u: URL) -> Int { u.port ?? (u.scheme?.lowercased() == "https" ? 443 : 80) }
+        return url.scheme?.lowercased() == currentURL.scheme?.lowercased()
+            && url.host?.lowercased() == currentURL.host?.lowercased()
+            && port(url) == port(currentURL)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" || scheme == "blob" || scheme == "data" || isSameOrigin(url) {
+            decisionHandler(.allow)
+            return
+        }
+        // Anything leaving the host opens in the default browser instead of replacing the session.
+        if navigationAction.targetFrame?.isMainFrame ?? true {
+            _ = NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
+           disposition.lowercased().hasPrefix("attachment") {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(navigationResponse.canShowMIMEType ? .allow : .download)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        Log.write("navigation started: \(webView.url?.host ?? "?")")
+        KeyCapture.shared.setRemoteShowing(false)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showLoadError(error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        showLoadError(error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Log.write("web content process terminated, reloading")
+        KeyCapture.shared.setRemoteShowing(false)
+        reload()
+    }
+
+    private func showLoadError(_ error: Error) {
+        let nsError = error as NSError
+        // Cancelled loads and navigations turned into downloads are not failures.
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled { return }
+        if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 { return }
+        Log.write("load error: \(nsError.domain) \(nsError.code) \(nsError.localizedDescription)")
+        guard !showingError else { return }
+        showingError = true
+        defer { showingError = false }
+        KeyCapture.shared.setRemoteShowing(false)
+
+        let alert = NSAlert()
+        alert.messageText = "호스트에 연결하지 못했습니다"
+        alert.informativeText = (currentURL?.absoluteString ?? "") + "\n\n" + error.localizedDescription
+        alert.addButton(withTitle: "다시 시도")
+        alert.addButton(withTitle: "다른 주소…")
+        alert.addButton(withTitle: "닫기")
+        KeyCapture.shared.beginSuspend("load error alert")
+        let response = alert.runModal()
+        KeyCapture.shared.endSuspend("load error alert")
+        switch response {
+        case .alertFirstButtonReturn: reload()
+        case .alertSecondButtonReturn: promptConnect()
+        default: break
+        }
+    }
+
+    // MARK: - Downloads (host → this Mac file transfer)
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
+                  suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let directory = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+        var name = (suggestedFilename as NSString).lastPathComponent
+        if name.isEmpty || name == "." || name == ".." { name = "download" }
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var destination = directory.appendingPathComponent(name)
+        var counter = 1
+        while FileManager.default.fileExists(atPath: destination.path) {
+            counter += 1
+            let candidate = ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)"
+            destination = directory.appendingPathComponent(candidate)
+        }
+        completionHandler(destination)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        _ = NSApp.requestUserAttention(.informationalRequest)
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        NSSound.beep()
+    }
+
+    // MARK: - UI delegate
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            _ = NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = message
+        KeyCapture.shared.beginSuspend("page alert")
+        alert.beginSheetModal(for: window) { _ in
+            KeyCapture.shared.endSuspend("page alert")
+            completionHandler()
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "확인")
+        alert.addButton(withTitle: "취소")
+        KeyCapture.shared.beginSuspend("page confirm")
+        alert.beginSheetModal(for: window) { response in
+            KeyCapture.shared.endSuspend("page confirm")
+            completionHandler(response == .alertFirstButtonReturn)
+        }
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = true
+        KeyCapture.shared.beginSuspend("file open panel")
+        panel.begin { response in
+            KeyCapture.shared.endSuspend("file open panel")
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+}
+
+/// Messages from the viewer page. Held strongly by WKUserContentController, so it only
+/// keeps a weak reference back to the controller.
+final class PageBridge: NSObject, WKScriptMessageHandler {
+    static let stateHandler = "trvState"
+    static let clipboardHandler = "trvClipboard"
+    static let statsHandler = "trvStats"
+
+    weak var owner: ViewerController?
+
+    init(owner: ViewerController) {
+        self.owner = owner
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        owner?.handleBridgeMessage(message)
+    }
+
+    /// Reports whether the remote screen is in front: the viewer is shown and the
+    /// access-token form (Direct Network passcode, the page's only text field) is not up.
+    /// Only then is the keyboard captured; the settings panel stays captured too.
+    static let stateScript = """
+    (function () {
+      var last = null;
+      function shown(el) { return !!el && !el.hidden; }
+      function report() {
+        var viewer = document.getElementById('viewer');
+        var connection = document.getElementById('connection');
+        var auth = document.getElementById('authForm');
+        var remote = shown(viewer) && !(shown(connection) && shown(auth));
+        if (remote === last) return;
+        last = remote;
+        try { window.webkit.messageHandlers.trvState.postMessage({ remote: remote }); } catch (e) {}
+      }
+      report();
+      new MutationObserver(report).observe(document.documentElement, {
+        subtree: true, attributes: true, attributeFilter: ['hidden']
+      });
+    })();
+    """
+
+    /// Lets the viewer copy host clipboard text to this Mac without a user gesture
+    /// (keys reach the page as synthetic events, which WebKit does not count as one).
+    static let clipboardScript = """
+    (function () {
+      var handlers = window.webkit && window.webkit.messageHandlers;
+      if (!handlers || !handlers.trvClipboard) return;
+      var writeText = function (text) {
+        handlers.trvClipboard.postMessage({ text: String(text) });
+        return Promise.resolve();
+      };
+      try {
+        if (navigator.clipboard) {
+          Object.defineProperty(navigator.clipboard, 'writeText', { value: writeText, configurable: true });
+        } else {
+          Object.defineProperty(navigator, 'clipboard', { value: { writeText: writeText }, configurable: true });
+        }
+      } catch (e) {}
+    })();
+    """
+}
