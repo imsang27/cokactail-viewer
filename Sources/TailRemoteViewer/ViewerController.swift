@@ -181,6 +181,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
             if let remote = body["remote"] as? Bool {
                 KeyCapture.shared.setRemoteShowing(remote)
             }
+            if body["login"] as? Bool == true { focusLoginField() }
         case PageBridge.clipboardHandler:
             if let text = body["text"] as? String, text.utf8.count <= 16 * 1024 * 1024 {
                 let pasteboard = NSPasteboard.general
@@ -191,6 +192,22 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
             if let line = body["line"] as? String { Log.write("stream " + String(line.prefix(1200))) }
         default:
             break
+        }
+    }
+
+    /// The password form is the one place the page needs real keyboard focus (on the
+    /// remote screen keys are injected as events). Hand the keyboard to the web view
+    /// again so WebKit treats the page as focused, then focus the field.
+    private func focusLoginField() {
+        let host = webView.window ?? window
+        let responder = host.firstResponder.map { String(describing: type(of: $0)) } ?? "nil"
+        let before = "key=\(host.isKeyWindow) main=\(host.isMainWindow) appActive=\(NSApp.isActive) responder=\(responder)"
+        if !host.isKeyWindow { host.makeKeyAndOrderFront(nil) }
+        host.makeFirstResponder(nil)
+        let accepted = host.makeFirstResponder(webView)
+        webView.evaluateJavaScript(PageBridge.focusLoginScript) { result, error in
+            let page = (result as? String) ?? error.map { "error: \($0.localizedDescription)" } ?? "no result"
+            Log.write("login form shown: \(before) webViewFirstResponder=\(accepted) page[\(page)]")
         }
     }
 
@@ -406,16 +423,51 @@ final class PageBridge: NSObject, WKScriptMessageHandler {
         var viewer = document.getElementById('viewer');
         var connection = document.getElementById('connection');
         var auth = document.getElementById('authForm');
-        var remote = shown(viewer) && !(shown(connection) && shown(auth));
-        if (remote === last) return;
-        last = remote;
-        try { window.webkit.messageHandlers.trvState.postMessage({ remote: remote }); } catch (e) {}
+        var login = shown(connection) && shown(auth);
+        var remote = shown(viewer) && !login;
+        var state = remote + ':' + login;
+        if (state === last) return;
+        last = state;
+        try { window.webkit.messageHandlers.trvState.postMessage({ remote: remote, login: login }); } catch (e) {}
       }
+      // Focus diagnostics for the password field. Never the typed text.
+      function note(line) {
+        try { window.webkit.messageHandlers.trvStats.postMessage({ line: 'login ' + line }); } catch (e) {}
+      }
+      function where() {
+        var a = document.activeElement;
+        return 'active=' + (a ? (a.id || a.tagName) : 'none') + ' hasFocus=' + document.hasFocus();
+      }
+      ['mousedown', 'click'].forEach(function (name) {
+        window.addEventListener(name, function (e) {
+          if (!e.target || e.target.id !== 'authToken') return;
+          note(name + ' prevented=' + e.defaultPrevented + ' ' + where());
+          if (name === 'mousedown') setTimeout(function () { note('after mousedown ' + where()); }, 100);
+        });
+      });
+      ['focus', 'blur'].forEach(function (name) {
+        document.addEventListener(name, function (e) {
+          if (e.target && e.target.id === 'authToken') note(name + ' ' + where());
+        }, true);
+      });
       report();
       new MutationObserver(report).observe(document.documentElement, {
         subtree: true, attributes: true, attributeFilter: ['hidden']
       });
     })();
+    """
+
+    /// Focuses the password field and reports what the page thinks about focus.
+    static let focusLoginScript = """
+    (function () {
+      var f = document.getElementById('authToken');
+      if (!f) return 'no field';
+      f.focus();
+      var a = document.activeElement, style = getComputedStyle(f);
+      return 'active=' + (a ? (a.id || a.tagName) : 'none') + ' hasFocus=' + document.hasFocus() +
+        ' disabled=' + f.disabled + ' readOnly=' + f.readOnly + ' inert=' + !!f.closest('[inert]') +
+        ' userSelect=' + style.webkitUserSelect + ' pointerEvents=' + style.pointerEvents;
+    })()
     """
 
     /// Lets the viewer copy host clipboard text to this Mac without a user gesture
