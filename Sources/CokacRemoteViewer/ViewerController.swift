@@ -109,21 +109,14 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
     }
 
+    /// Shows a line under the window title only when the app cannot do its job for lack
+    /// of permission. The other capture states are deliberately not announced.
     func showCaptureState(_ status: KeyCapture.Status) {
-        let chord = KeyCapture.releaseChordLabel
         switch status {
         case .needsPermission:
             window.subtitle = "⚠︎ 손쉬운 사용 권한 필요 — 지금은 키가 이 Mac에서 처리됨"
-        case .secureInputBlocked:
-            window.subtitle = "⚠︎ 다른 앱이 보안 키보드 입력을 켜서 키를 가로챌 수 없음"
-        case .armed:
-            window.subtitle = "모든 키 → 호스트 · \(chord): Mac으로 돌아가기"
-        case .localScreen:
-            window.subtitle = "연결 화면 또는 대화상자 — 키는 이 Mac에서 처리"
-        case .released:
-            window.subtitle = "\(chord)로 해제됨 — 이 창을 다시 클릭하면 캡처"
-        case .inactive:
-            window.subtitle = "이 창이 앞에 오면 모든 키를 호스트로 보냄"
+        case .secureInputBlocked, .armed, .localScreen, .released, .inactive:
+            window.subtitle = ""
         }
     }
 

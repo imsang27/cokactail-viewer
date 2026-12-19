@@ -32,7 +32,7 @@ When the remote screen is visible and this app is frontmost, the keyboard is **c
 - Keys the host has no code for (brightness, keyboard backlight, eject, and the dedicated Mission Control, Launchpad and Dictation keys) are not passed to your Mac either. They are dropped.
 - **The one exception is `⌃⌥⇧⌘⎋`.** It releases every key still held on the host, stops capturing, and hides the app so that macOS has the keyboard again. Click the app or bring it to the front to capture again.
 
-Capture is off only in the cases below. The current state is shown under the window title.
+Capture is off only in the cases below.
 
 | When | Why |
 |---|---|
@@ -83,7 +83,7 @@ The video diagnostics record only whether there was recent input, never which ke
 - **System shortcuts:** to back up the HID tap, the app turns macOS system shortcuts off while capturing (app switching, Spotlight, Mission Control, Spaces, screenshots, input source switching and so on), using the private API `CGSSetSymbolicHotKeyEnabled`, which AltTab also uses. They are restored the moment capture stops, and shortcuts that were already off are left alone.
 - **Abnormal exit:** on a crash, a signal handler restores the shortcuts at once. If the app was force-quit before it could, the next launch restores them. If `⌘Tab` stops working, start this app once and quit it.
 - **If the app hangs:** macOS switches off an event tap that stops responding, so the keyboard returns to your Mac. You can then force-quit with `⌘⌥⎋`.
-- **Secure keyboard entry:** when another app turns on Secure Event Input, macOS gives keys to no event tap. A warning appears under the window title.
+- **Secure keyboard entry:** when another app turns on Secure Event Input, macOS gives keys to no event tap, so keys stay on this Mac until that app turns it off. The app writes this to its log.
 
 ## Known limits
 
