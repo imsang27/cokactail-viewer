@@ -4,8 +4,8 @@ import Foundation
 /// HID tap and UI thread. Only the serial queue touches the writer and formatter.
 enum Log {
     static let url = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".tailremoteclient/log.txt")
-    private static let queue = DispatchQueue(label: "local.tailremote.viewer.log", qos: .utility)
+        .appendingPathComponent(".cokacremoteclient/log.txt")
+    private static let queue = DispatchQueue(label: "com.cokacdir.cokacremote.viewer.log", qos: .utility)
     private static var file: FileHandle?
     private static var size: UInt64 = 0
     private static let limit: UInt64 = 5 * 1024 * 1024
@@ -30,14 +30,14 @@ enum Log {
     }
 
     static func start() {
-        write("---- TailRemote Viewer launch ----")
+        write("---- CokacRemote Viewer launch ----")
     }
 
     static func write(_ message: String) {
         let time = Date()
         queue.async {
             let text = message.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
-            NSLog("TailRemoteViewer: %@", text)
+            NSLog("CokacRemoteViewer: %@", text)
             let data = Data((formatter.string(from: time) + " " + text + "\n").utf8)
             do {
                 if file == nil { try openFile() }
@@ -54,7 +54,7 @@ enum Log {
                 size += UInt64(data.count)
             } catch {
                 file = nil
-                NSLog("TailRemoteViewer log error: %@", error.localizedDescription)
+                NSLog("CokacRemoteViewer log error: %@", error.localizedDescription)
             }
         }
     }

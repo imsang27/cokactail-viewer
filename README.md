@@ -1,6 +1,6 @@
-# TailRemote Viewer (macOS 클라이언트)
+# CokacRemote Viewer (macOS 클라이언트)
 
-TailRemote 호스트에 접속하는 개인용 macOS 뷰어입니다. 호스트가 제공하는 웹 뷰어를 크롬
+CokacRemote 호스트에 접속하는 개인용 macOS 뷰어입니다. 호스트가 제공하는 웹 뷰어를 크롬
 대신 이 앱의 WebKit 창에 띄우고, 원격 화면이 앞에 있는 동안 **모든 키를 호스트로**
 보냅니다. 이 Mac(로컬 macOS)은 어떤 키에도 반응하지 않습니다.
 
@@ -59,7 +59,7 @@ WebKit에서는 이 값이 양수에서 자동으로 바뀔 때 RTP `playout-del
 
 ### 진단 로그
 
-`~/.tailremoteclient/log.txt`에 UTC 시각으로 기록합니다. 다시 실행해도 이어 쓰며,
+`~/.cokacremoteclient/log.txt`에 UTC 시각으로 기록합니다. 다시 실행해도 이어 쓰며,
 5 MiB를 넘기면 기존 내용을 같은 폴더의 `log.previous.txt`에 보관합니다.
 문제 직전부터 복구 직후까지 다음 기록을 함께 확인하세요.
 
@@ -83,11 +83,11 @@ WebKit에서는 이 값이 양수에서 자동으로 바뀔 때 RTP `playout-del
 ```sh
 cd tailremote-viewer
 SIGN_IDENTITY="Developer ID Application: 이름 (TEAMID)" ./build.sh
-open "/Applications/TailRemote Viewer.app"
+open "/Applications/CokacRemote Viewer.app"
 ```
 
 1. 처음 실행하면 **손쉬운 사용** 권한을 요청합니다. 시스템 설정 → 개인정보 보호 및 보안 →
-   손쉬운 사용에서 "TailRemote Viewer"를 켜세요. 권한이 없는 동안에는 창 제목에 경고가
+   손쉬운 사용에서 "CokacRemote Viewer"를 켜세요. 권한이 없는 동안에는 창 제목에 경고가
    표시되고, 키는 로컬에서 처리됩니다.
 2. 호스트 주소를 입력합니다. 예: `my-mac.your-tailnet.ts.net` (`https://`와 `:7443`은
    생략 가능). 마지막에 접속한 호스트는 다음 실행 때 자동으로 연결됩니다.
@@ -145,3 +145,28 @@ python3 Tests/playout/replay.py --ip <이 컴퓨터의 IPv4 주소>
 
 단색 H.264 영상으로 수신기 설정을 자동 → 30ms → 자동 → 50ms → 자동 순으로 바꿉니다.
 수정 전과 후의 각 구간에서 `decoded`와 `shown`이 함께 증가하는지 확인합니다.
+
+## 라이선스와 출처
+
+CokacRemote Viewer는 [GNU Affero General Public License v3.0](LICENSE)으로 배포합니다.
+소스 코드는 <https://github.com/kstost/cokactail-viewer>에 있습니다.
+
+    Copyright (C) 2026 CokacRemote Viewer Contributors
+
+    This program is free software: you can redistribute it and/or modify it under the
+    terms of the GNU Affero General Public License as published by the Free Software
+    Foundation, version 3 of the License.
+
+    This program is distributed in the hope that it will be useful, but WITHOUT ANY
+    WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+    PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+이 앱은 [CokacRemote](https://github.com/kstost/cokactail) 호스트의 웹 뷰어를 띄우는 별도 프로그램입니다.
+CokacRemote는 Lewis Orton의 [TailRemote](https://github.com/LewisOrton/tailremote)(AGPL-3.0)를 수정한 것이고,
+이 뷰어도 다음 부분에서 그 코드에 기대고 있어 같은 라이선스를 따릅니다.
+
+- `Sources/CokacRemoteViewer/KeyMap.swift`의 키 코드 표는 호스트의 입력 표에 맞춰 작성했습니다.
+- `Tests/playout/`의 재생 테스트는 호스트 저장소의 TailRTC를 함께 빌드해 사용합니다.
+- 실행 중에는 호스트가 내려주는 웹 뷰어 페이지에 스크립트를 주입해 동작합니다.
+
+TailRemote의 공식 제품이 아니며 원작자와 관련이 없습니다.

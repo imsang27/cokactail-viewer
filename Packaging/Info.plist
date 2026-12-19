@@ -5,15 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>ko</string>
     <key>CFBundleExecutable</key>
-    <string>TailRemoteViewer</string>
+    <string>CokacRemoteViewer</string>
+    <key>CFBundleIconFile</key>
+    <string>CokacRemoteViewer.icns</string>
     <key>CFBundleIdentifier</key>
-    <string>local.tailremote.viewer</string>
+    <string>com.cokacdir.cokacremote.viewer</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>TailRemote Viewer</string>
+    <string>CokacRemote Viewer</string>
     <key>CFBundleDisplayName</key>
-    <string>TailRemote Viewer</string>
+    <string>CokacRemote Viewer</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

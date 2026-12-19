@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "TailRemoteViewer",
+    name: "CokacRemoteViewer",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "TailRemoteViewer",
-            path: "Sources/TailRemoteViewer",
+            name: "CokacRemoteViewer",
+            path: "Sources/CokacRemoteViewer",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("WebKit"),

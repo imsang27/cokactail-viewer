@@ -140,8 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func buildMenu() {
         let mainMenu = NSMenu()
 
-        let appMenu = NSMenu(title: "TailRemote Viewer")
-        appMenu.addItem(withTitle: "TailRemote Viewer 정보",
+        let appMenu = NSMenu(title: "CokacRemote Viewer")
+        appMenu.addItem(withTitle: "CokacRemote Viewer 정보",
                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         let chordInfo = NSMenuItem(title: "Mac으로 돌아가기: \(KeyCapture.releaseChordLabel)", action: nil, keyEquivalent: "")
@@ -153,9 +153,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(accessibility)
         accessibilityItem = accessibility
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "TailRemote Viewer 가리기", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "CokacRemote Viewer 가리기", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "TailRemote Viewer 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "CokacRemote Viewer 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         addSubmenu(appMenu, to: mainMenu)
 
         let connectionMenu = NSMenu(title: "연결")

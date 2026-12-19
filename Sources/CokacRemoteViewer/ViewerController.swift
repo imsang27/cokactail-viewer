@@ -42,13 +42,13 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
             webView.isInspectable = true
         }
 
-        window.title = "TailRemote Viewer"
+        window.title = "CokacRemote Viewer"
         window.contentView = webView
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.fullScreenPrimary)
         window.center()
-        _ = window.setFrameAutosaveName("TailRemoteViewerWindow")
+        _ = window.setFrameAutosaveName("CokacRemoteViewerWindow")
 
         fullscreenObservation = webView.observe(\.fullscreenState, options: [.new]) { webView, _ in
             Log.write("element full screen state=\(webView.fullscreenState.rawValue) (0 none, 1 entering, 2 in, 3 exiting), window=\(webView.window?.className ?? "nil") key=\(webView.window?.isKeyWindow ?? false)")
@@ -78,7 +78,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         currentURL = url
         RecentHosts.add(url)
         KeyCapture.shared.setRemoteShowing(false)
-        window.title = "TailRemote Viewer — " + (url.host ?? url.absoluteString)
+        window.title = "CokacRemote Viewer — " + (url.host ?? url.absoluteString)
         webView.load(URLRequest(url: url))
         window.makeFirstResponder(webView)
     }
@@ -142,7 +142,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
 
     func promptConnect() {
         let alert = NSAlert()
-        alert.messageText = "TailRemote 호스트에 연결"
+        alert.messageText = "CokacRemote 호스트에 연결"
         alert.informativeText = "호스트 주소를 입력하세요.\n예: my-mac.your-tailnet.ts.net (포트를 생략하면 :7443)"
         let field = NSComboBox(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
         field.addItems(withObjectValues: RecentHosts.list)

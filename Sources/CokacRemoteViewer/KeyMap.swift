@@ -1,6 +1,6 @@
 /// macOS virtual key codes (Carbon kVK_*) to W3C `KeyboardEvent.code` / `key` values,
-/// which is what the TailRemote viewer sends to the host. The code names match the
-/// TailRemote macOS host table (PlatformInput.swift `keyCodes`), indexed by the same
+/// which is what the CokacRemote viewer sends to the host. The code names match the
+/// CokacRemote macOS host table (PlatformInput.swift `keyCodes`), indexed by the same
 /// virtual key codes.
 enum KeyMap {
     struct Entry: Equatable {
