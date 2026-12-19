@@ -22,7 +22,7 @@ CokacRemote 호스트에 접속하는 개인용 macOS 뷰어입니다. 호스트
 | 상황 | 이유 |
 |---|---|
 | 다른 앱이 앞에 있을 때 | 이때는 이벤트 탭 자체를 끕니다. 다른 앱의 키 입력은 이 앱을 거치지 않습니다. |
-| Direct 모드의 접속 토큰 입력 폼이 떠 있을 때 | 페이지에 있는 유일한 텍스트 입력란이라 로컬 타이핑이 필요합니다. |
+| 호스트의 비밀번호 입력 폼이 떠 있을 때 | 페이지에 있는 유일한 텍스트 입력란이라 로컬 타이핑이 필요합니다. |
 | 이 앱의 대화상자가 열려 있을 때 | 호스트 연결 창, 오류 창, 파일 선택 창 |
 
 ## 클립보드
@@ -78,19 +78,27 @@ WebKit에서는 이 값이 양수에서 자동으로 바뀔 때 RTP `playout-del
 영상 진단은 최근 입력 유무만 기록합니다. 기존 앱 로그에는 호스트 이름, 단축키와 보조 키 정보가 포함될 수 있습니다.
 진단 내용을 공유할 때는 필요한 구간의 `stream` 줄을 추려 주세요.
 
-## 빌드 & 설치
+## 설치
+
+서명과 Apple 공증을 마친 빌드가 [Releases](https://github.com/kstost/cokactail-viewer/releases)에 있습니다.
+DMG를 열어 CokacRemote Viewer를 Applications로 옮기세요. macOS 13 이상이 필요합니다.
+
+직접 빌드하려면 Swift 5.10 이상과 `Developer ID Application` 인증서가 필요합니다.
 
 ```sh
-cd tailremote-viewer
 SIGN_IDENTITY="Developer ID Application: 이름 (TEAMID)" ./build.sh
 open "/Applications/CokacRemote Viewer.app"
 ```
+
+## 사용
 
 1. 처음 실행하면 **손쉬운 사용** 권한을 요청합니다. 시스템 설정 → 개인정보 보호 및 보안 →
    손쉬운 사용에서 "CokacRemote Viewer"를 켜세요. 권한이 없는 동안에는 창 제목에 경고가
    표시되고, 키는 로컬에서 처리됩니다.
 2. 호스트 주소를 입력합니다. 예: `my-mac.your-tailnet.ts.net` (`https://`와 `:7443`은
    생략 가능). 마지막에 접속한 호스트는 다음 실행 때 자동으로 연결됩니다.
+3. 호스트의 원격 접속 비밀번호를 입력합니다. 앱을 다시 실행하거나 페이지를 새로 고치면
+   다시 묻습니다.
 
 앱 종료, 다른 호스트 연결, 로컬 전체화면 같은 앱 자체 조작은 `⌃⌥⇧⌘⎋`로 포커스를 돌려받은
 뒤 메뉴나 마우스로 하세요. 창의 초록 버튼과 메뉴는 마우스로 언제든 쓸 수 있습니다.
@@ -137,7 +145,7 @@ open "/Applications/CokacRemote Viewer.app"
 
 Linux에서 실제 TailRTC 송신기와 Playwright WebKit을 연결하는 선택 테스트입니다.
 Swift, CMake, OpenSSL 3 개발 파일, libx264가 포함된 FFmpeg, Python Playwright와 WebKit이 필요합니다.
-`tailremote`와 `tailremote-viewer`를 같은 상위 디렉터리에 두거나 `--rtc`로 `tailrtc` 경로를 지정하세요.
+호스트 저장소(`cokactail`)의 `tailrtc` 폴더가 필요합니다. `--rtc`로 그 경로를 지정하세요.
 
 ```sh
 python3 Tests/playout/replay.py --ip <이 컴퓨터의 IPv4 주소>
@@ -145,6 +153,13 @@ python3 Tests/playout/replay.py --ip <이 컴퓨터의 IPv4 주소>
 
 단색 H.264 영상으로 수신기 설정을 자동 → 30ms → 자동 → 50ms → 자동 순으로 바꿉니다.
 수정 전과 후의 각 구간에서 `decoded`와 `shown`이 함께 증가하는지 확인합니다.
+
+## 릴리스 만들기
+
+`Packaging/Info.plist`의 버전을 올려 커밋한 뒤 Mac에서 `scripts/make-dmg.sh`를 실행합니다.
+인증서와 공증 프로필을 찾고, 빌드·서명·공증을 거쳐 `dist/`에 DMG, `SHA256SUMS.txt`, 릴리스 노트를
+만들고 커밋에 `v<버전>` 태그를 답니다. 푸시와 게시는 하지 않고 마지막에 그 명령을 알려 줍니다.
+옵션은 `scripts/make-dmg.sh --help`로 볼 수 있습니다.
 
 ## 라이선스와 출처
 

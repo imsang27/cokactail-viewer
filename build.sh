@@ -2,6 +2,7 @@
 # Builds "CokacRemote Viewer.app", signs it, and installs it to /Applications.
 #   SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" ./build.sh
 #   INSTALL=0 ./build.sh   # build only (.build/CokacRemote Viewer.app)
+#   RELEASE=1 ./build.sh   # sign with a secure timestamp, as notarization requires
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,7 +26,10 @@ cp Packaging/CokacRemoteViewer.icns "$app/Contents/Resources/"
 # Every copy of the app carries its license (AGPL-3.0).
 cp LICENSE "$app/Contents/Resources/"
 
-codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" "$app"
+# Everyday builds skip Apple's timestamp server so they work offline. A build that will
+# be notarized needs the real timestamp.
+if [[ "${RELEASE:-0}" == "1" ]]; then timestamp=--timestamp; else timestamp=--timestamp=none; fi
+codesign --force --options runtime "$timestamp" --sign "$SIGN_IDENTITY" "$app"
 codesign --verify --deep --strict "$app"
 echo "Built $app"
 
