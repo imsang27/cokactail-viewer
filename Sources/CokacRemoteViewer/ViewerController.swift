@@ -256,16 +256,11 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         }
     }
 
-    /// The sign-in form is gone. WebKit switches Secure Event Input on for a focused
-    /// password field, and that hides keys from the event tap. Take focus off the field and
-    /// let the web view give up and retake the keyboard, so WebKit re-evaluates it.
+    /// The sign-in form is gone: take focus off the password field. WebKit can still leave
+    /// Secure Event Input on after that (it did until the app was switched away from and
+    /// back), so KeyCapture switches this process's own off once the remote screen is up.
     private func leaveLoginField() {
-        webView.evaluateJavaScript(PageBridge.blurLoginScript) { [weak self] _, _ in
-            guard let self, !self.loginShowing else { return }
-            let host = self.pageWindow
-            host.makeFirstResponder(nil)
-            host.makeFirstResponder(self.webView)
-        }
+        webView.evaluateJavaScript(PageBridge.blurLoginScript, completionHandler: nil)
     }
 
     /// True for a message from the main frame of the host page this window is connected to.
