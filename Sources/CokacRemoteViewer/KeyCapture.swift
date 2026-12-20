@@ -44,6 +44,8 @@ final class KeyCapture: @unchecked Sendable {
 
     private(set) var armed = false
     private(set) var secureInputBlocked = false
+    /// The app holding Secure Event Input, when it is not this one.
+    private(set) var secureInputHolder: String?
     var tapInstalled: Bool { tap != nil }
     /// The page shows the remote screen and this app is in front.
     var remoteInFront: Bool { appActive && remoteShowing }
@@ -88,6 +90,21 @@ final class KeyCapture: @unchecked Sendable {
             return false
         }
 
+        guard let created = createTap() else {
+            Log.write("event tap creation failed (HID and session)")
+            return false
+        }
+        Log.write("event tap installed at \(created.atHID ? "HID" : "session") level, appActive=\(appActive)")
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created.port, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: created.port, enable: appActive)
+        tap = created.port
+        runLoopSource = source
+        update()
+        return true
+    }
+
+    private func createTap() -> (port: CFMachPort, atHID: Bool)? {
         let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue)
             | (CGEventMask(1) << CGEventType.keyUp.rawValue)
             | (CGEventMask(1) << CGEventType.flagsChanged.rawValue)
@@ -96,23 +113,31 @@ final class KeyCapture: @unchecked Sendable {
         // The HID tap sits where events enter WindowServer, before any system shortcut is
         // matched. The session tap is a fallback; system shortcuts are also switched off
         // while armed (SymbolicHotKeys), so either way macOS does not act on them.
-        let hidPort = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                        eventsOfInterest: mask, callback: keyCaptureTapCallback, userInfo: refcon)
-        let port = hidPort
-            ?? CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-                                 eventsOfInterest: mask, callback: keyCaptureTapCallback, userInfo: refcon)
-        guard let port else {
-            Log.write("event tap creation failed (HID and session)")
-            return false
+        if let port = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                        eventsOfInterest: mask, callback: keyCaptureTapCallback, userInfo: refcon) {
+            return (port, true)
         }
-        Log.write("event tap installed at \(hidPort != nil ? "HID" : "session") level, appActive=\(appActive)")
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        if let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                        eventsOfInterest: mask, callback: keyCaptureTapCallback, userInfo: refcon) {
+            return (port, false)
+        }
+        return nil
+    }
+
+    /// Taps at one location are called newest first. Another app that installed a keyboard
+    /// tap after this one (a launcher, a window manager) would see each key before this app
+    /// and could act on it. Every time this app comes to the front, put a fresh tap at the
+    /// head and retire the old one. If the new one cannot be made, the old one stays.
+    private func reinsertTapAtHead() {
+        guard let old = tap, let oldSource = runLoopSource, let created = createTap() else { return }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), oldSource, .commonModes)
+        CGEvent.tapEnable(tap: old, enable: false)
+        CFMachPortInvalidate(old)
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created.port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: appActive)
-        tap = port
+        tap = created.port
         runLoopSource = source
-        update()
-        return true
+        if !created.atHID { Log.write("event tap reinserted at session level (HID level refused)") }
     }
 
     /// Catches the keys the tap is not shown (Secure Event Input) before AppKit acts on them.
@@ -145,6 +170,7 @@ final class KeyCapture: @unchecked Sendable {
         if blocked != secureInputBlocked {
             Log.write("secure event input \(blocked ? "ON (keys reach the app instead of the tap) owner: " + Self.secureInputOwner() : "off")")
             secureInputBlocked = blocked
+            secureInputHolder = blocked ? Self.secureInputHolderName() : nil
             onStateChange?()
         }
     }
@@ -156,6 +182,11 @@ final class KeyCapture: @unchecked Sendable {
         return number.int32Value
     }
 
+    private static func secureInputHolderName() -> String? {
+        guard let pid = secureInputOwnerPID(), pid != getpid() else { return nil }
+        return NSRunningApplication(processIdentifier: pid)?.localizedName
+    }
+
     private static func secureInputOwner() -> String {
         guard let pid = secureInputOwnerPID() else { return "unknown" }
         if pid == getpid() { return "pid=\(pid) (this app)" }
@@ -165,10 +196,12 @@ final class KeyCapture: @unchecked Sendable {
     /// The tap only runs while this app is frontmost: other apps' keystrokes never pass
     /// through this process. Going to the back first lets go of everything held on the host.
     func setAppActive(_ active: Bool) {
+        let cameToFront = active && !appActive
         if active != appActive { Log.write("app \(active ? "active" : "inactive")") }
         appActive = active
         if active {
             released = false
+            if cameToFront { reinsertTapAtHead() }
         } else {
             for forward in router.releaseHeldKeys() {
                 send(forward, flags: [])
@@ -430,21 +463,19 @@ enum SymbolicHotKeys {
     fileprivate static let setEnabledFn = symbol("CGSSetSymbolicHotKeyEnabled", as: SetEnabledFn.self)
     private static let isEnabledFn = symbol("CGSIsSymbolicHotKeyEnabled", as: IsEnabledFn.self)
 
-    /// com.apple.symbolichotkeys ids.
-    private static let ids: [UInt32] = [
-        1, 2, 6, 27,                    // Cmd+Tab, Cmd+Shift+Tab, Cmd+`, next window
-        64, 65,                         // Spotlight, Finder search
-        32, 33, 34, 35, 36, 37,         // Mission Control, app windows, show desktop
-        79, 80, 81, 82,                 // Ctrl+Left/Right spaces
-        118, 119, 120, 121, 122, 123, 124, 125, 126, // Ctrl+1...9 desktops
-        60, 61,                         // input source switching (Ctrl+Space)
-        28, 29, 30, 31, 184,            // screenshots
-        160, 162, 163, 175,             // Launchpad, accessibility panel, Notification Center, Do Not Disturb
-    ]
+    /// Every com.apple.symbolichotkeys id, not a hand-picked list: a system shortcut left
+    /// out would act on this Mac whenever the tap is not shown a key (Secure Event Input).
+    /// Among them: 1, 2 Cmd+Tab; 27 next window; 64, 65 Spotlight; 32-37 Mission Control;
+    /// 79-82 and 118-126 Spaces; 60, 61 input sources; 28-31, 184 screenshots; 7-13
+    /// keyboard focus; 15-26 zoom and contrast; 52 Dock hiding; 59 VoiceOver; 160 Launchpad;
+    /// 162 accessibility panel; 163 Notification Center; 175 Do Not Disturb. Ids that name
+    /// no shortcut are harmless to switch off and are switched back on with the rest.
+    private static let capacity = 256
+    private static let ids: [UInt32] = Array(0..<UInt32(capacity))
     private static let defaultsKey = "disabledSymbolicHotKeys"
 
     /// Fixed buffer read by the crash handler (no allocation or locks inside a signal handler).
-    fileprivate static let crashBuffer = UnsafeMutablePointer<UInt32>.allocate(capacity: 64)
+    fileprivate static let crashBuffer = UnsafeMutablePointer<UInt32>.allocate(capacity: capacity)
     fileprivate static var crashCount = 0
 
     /// Touches the lazily initialised statics so the crash handler never initialises them.
@@ -466,11 +497,11 @@ enum SymbolicHotKeys {
         for id in ids where isEnabled(id) {
             if setEnabled(id, false) == 0 { disabled.insert(Int(id)) } else { failed.append(id) }
         }
-        Log.write("symbolic hot keys disabled=\(disabled.sorted()) failed=\(failed) cmdTabStillEnabled=\(isEnabled(1))")
+        Log.write("symbolic hot keys disabled count=\(disabled.count) failed=\(failed.count) cmdTabStillEnabled=\(isEnabled(1))")
         defaults.set(Array(disabled), forKey: defaultsKey)
         defaults.synchronize()
         crashCount = 0
-        for id in disabled.prefix(64) {
+        for id in disabled.prefix(capacity) {
             crashBuffer[crashCount] = UInt32(id)
             crashCount += 1
         }

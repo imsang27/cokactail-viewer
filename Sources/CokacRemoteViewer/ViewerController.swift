@@ -152,14 +152,18 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
     }
 
-    /// Shows a line under the window title only when the app cannot do its job for lack
-    /// of permission. The other capture states are deliberately not announced: under Secure
-    /// Event Input the keys still go to the host, through the app's own event stream.
+    /// Shows a line under the window title only when the app cannot keep its promise that
+    /// every key goes to the host: no permission, or another app holding Secure Event Input
+    /// (this app switches its own off; under another app's, a global shortcut registered by
+    /// a third app can still act on this Mac). The other states are not announced.
     func showCaptureState(_ status: KeyCapture.Status) {
         switch status {
         case .needsPermission:
             window.subtitle = "⚠︎ 손쉬운 사용 권한 필요 — 권한을 켜면 연결됩니다"
-        case .secureInputBlocked, .armed, .localScreen, .released, .inactive:
+        case .secureInputBlocked:
+            let holder = KeyCapture.shared.secureInputHolder ?? "다른 앱"
+            window.subtitle = "⚠︎ \(holder)이(가) 보안 입력을 켜 둠 — 이 Mac의 전역 단축키가 먼저 동작할 수 있음"
+        case .armed, .localScreen, .released, .inactive:
             window.subtitle = ""
         }
     }
