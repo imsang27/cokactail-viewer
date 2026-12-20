@@ -16,7 +16,7 @@ A signed and notarized build is on the [Releases](https://github.com/kstost/coka
 
 ## Use
 
-1. On first launch the app asks for **Accessibility** permission. Turn on "CokacRemote Viewer" in System Settings → Privacy & Security → Accessibility. Until you do, a warning is shown under the window title and keys are handled by your Mac, as in a browser.
+1. On first launch the app asks for **Accessibility** permission. Turn on "CokacRemote Viewer" in System Settings → Privacy & Security → Accessibility. The app does not connect to a host until you do: without the permission every key would be handled by your Mac, as in a browser. It carries on by itself as soon as the permission is on.
 2. Enter the host's address, for example `my-mac.your-tailnet.ts.net` (`https://` and `:7443` can be left out). The last host you connected to is opened automatically next time.
 3. If the host asks for a password or an access token, type it. A CokacRemote host asks for its remote password again whenever the app is restarted or the page is reloaded.
 

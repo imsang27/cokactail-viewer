@@ -7,6 +7,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var healthTimer: Timer?
     private var lastHealthTick = ProcessInfo.processInfo.systemUptime
     private var signalSources: [DispatchSourceSignal] = []
+    /// The sheet that stands in the way until Accessibility is granted.
+    private var permissionAlert: NSAlert?
+    /// The first connection (or the connect prompt) has been started.
+    private var startedConnecting = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.start()
@@ -41,11 +45,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         capture.setAppActive(NSApp.isActive)
         refreshCaptureUI()
 
-        if let url = launchURL() {
-            viewer.load(url)
-        } else {
-            viewer.promptConnect()
+        beginWhenPermitted()
+    }
+
+    // MARK: - Permission gate
+
+    /// Connects only once the keyboard can be captured. Without Accessibility every key
+    /// would be handled by this Mac, which is what the app exists to prevent, so it does
+    /// not connect at all until then.
+    private func beginWhenPermitted() {
+        guard !startedConnecting else { return }
+        guard KeyCapture.shared.tapInstalled else {
+            showPermissionGate()
+            return
         }
+        startedConnecting = true
+        Log.write("keyboard capture available, connecting")
+        if let url = launchURL() {
+            viewer?.load(url)
+        } else {
+            viewer?.promptConnect()
+        }
+    }
+
+    private func showPermissionGate() {
+        guard permissionAlert == nil, !KeyCapture.shared.tapInstalled, let window = viewer?.window else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "손쉬운 사용 권한이 필요합니다"
+        alert.informativeText = "이 앱은 모든 키를 원격 컴퓨터로 보내기 위해 손쉬운 사용 권한을 사용합니다. "
+            + "권한이 없으면 호스트에 연결하지 않습니다.\n\n"
+            + "시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 “CokacRemote Viewer”를 켜면 자동으로 계속됩니다."
+        alert.addButton(withTitle: "시스템 설정 열기")
+        alert.addButton(withTitle: "종료")
+        permissionAlert = alert
+        Log.write("permission gate shown: not connecting without Accessibility")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.permissionAlert = nil
+            if KeyCapture.shared.tapInstalled {
+                // Granted meanwhile: the health timer closed the sheet.
+                self.beginWhenPermitted()
+            } else if response == .alertFirstButtonReturn {
+                self.openAccessibilitySettings(nil)
+                // Stay in the way while the user is in System Settings.
+                DispatchQueue.main.async { self.beginWhenPermitted() }
+            } else {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private func dismissPermissionGate() {
+        guard let sheet = permissionAlert?.window, let parent = sheet.sheetParent else { return }
+        parent.endSheet(sheet)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -78,6 +131,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             _ = capture.installTapIfPossible(prompt: false)
         }
         capture.checkHealth()
+        if !startedConnecting && capture.tapInstalled {
+            if permissionAlert != nil {
+                dismissPermissionGate() // its completion handler connects
+            } else {
+                beginWhenPermitted()
+            }
+        }
     }
 
     @objc private func openAccessibilitySettings(_ sender: Any?) {
@@ -96,10 +156,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Menu actions (keyboard shortcuts only work while capture is not armed)
 
     @objc private func connect(_ sender: Any?) {
+        guard KeyCapture.shared.tapInstalled else { showPermissionGate(); return }
         viewer?.promptConnect()
     }
 
     @objc private func reload(_ sender: Any?) {
+        guard KeyCapture.shared.tapInstalled else { showPermissionGate(); return }
         viewer?.reload()
     }
 

@@ -158,7 +158,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     func showCaptureState(_ status: KeyCapture.Status) {
         switch status {
         case .needsPermission:
-            window.subtitle = "⚠︎ 손쉬운 사용 권한 필요 — 지금은 키가 이 Mac에서 처리됨"
+            window.subtitle = "⚠︎ 손쉬운 사용 권한 필요 — 권한을 켜면 연결됩니다"
         case .secureInputBlocked, .armed, .localScreen, .released, .inactive:
             window.subtitle = ""
         }

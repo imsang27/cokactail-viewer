@@ -152,7 +152,7 @@ Command-Tab and Command-Space, to the remote desktop.
 
 1. Open \`$(basename "$DMG")\` and drag CokacRemote Viewer to Applications.
 2. Start it and allow Accessibility when asked (System Settings, Privacy & Security).
-   Without it the app still works, but keys are handled by this Mac instead of the host.
+   The app connects once it is allowed; it needs the permission to send every key to the host.
 3. Enter the host's address, for example \`my-mac.your-tailnet.ts.net\`, then the host's
    remote password.
 
