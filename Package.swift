@@ -14,6 +14,11 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
             ]
-        )
+        ),
+        .testTarget(
+            name: "CokacRemoteViewerTests",
+            dependencies: ["CokacRemoteViewer"],
+            path: "Tests/KeyRouterTests"
+        ),
     ]
 )

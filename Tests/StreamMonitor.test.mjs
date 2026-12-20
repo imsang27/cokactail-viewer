@@ -118,6 +118,19 @@ test('hidden, overlay, unavailable input, ended and closed sessions',async()=>{
   assert.equal(m.attachments(),0);
   assert.deepEqual(m.sent,[]);
 });
+test('time without a connection is not reported as a timer delay',async()=>{
+  const m=setup();
+  await m.run(3);
+  m.pc.connectionState='closed';
+  await m.run(15);
+  assert.ok(m.logs.some(l=>l.endsWith(' closed')));
+  const next=new m.pc.constructor();
+  next.createDataChannel('input');
+  await m.run(3);
+  assert.ok(m.logs.some(l=>l.startsWith('pc2 connected')));
+  assert.ok(!m.logs.some(l=>l.includes('timer gapMs')),m.logs.find(l=>l.includes('timer gapMs')));
+});
+
 test('a late stats result cannot restore a retired session',async()=>{
   const m=setup(); await m.run(3); await m.step({shown:0});
   let resolve;

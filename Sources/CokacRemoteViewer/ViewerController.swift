@@ -9,6 +9,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     /// The host's sign-in form is on screen (reported by the page bridge).
     private var loginShowing = false
     private var fullscreenObservation: NSKeyValueObservation?
+    private var lastContentProcessExit: TimeInterval?
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -41,8 +42,10 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = false
         webView.allowsMagnification = false
+        // Safari's Web Inspector can attach only when asked for:
+        //   defaults write com.cokacdir.cokacremote.viewer WebInspector -bool YES
         if #available(macOS 13.3, *) {
-            webView.isInspectable = true
+            webView.isInspectable = UserDefaults.standard.bool(forKey: "WebInspector")
         }
 
         window.title = "CokacRemote Viewer"
@@ -53,9 +56,42 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         window.center()
         _ = window.setFrameAutosaveName("CokacRemoteViewerWindow")
 
-        fullscreenObservation = webView.observe(\.fullscreenState, options: [.new]) { webView, _ in
+        fullscreenObservation = webView.observe(\.fullscreenState, options: [.new]) { [weak self] webView, _ in
             Log.write("element full screen state=\(webView.fullscreenState.rawValue) (0 none, 1 entering, 2 in, 3 exiting), window=\(webView.window?.className ?? "nil") key=\(webView.window?.isKeyWindow ?? false)")
+            DispatchQueue.main.async { self?.updateViewerFocus() }
         }
+
+        // Any window of the app: in element full screen the web view sits in WebKit's window.
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                     NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification] {
+            center.addObserver(self, selector: #selector(windowFocusChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    @objc private func windowFocusChanged(_ notification: Notification) {
+        updateViewerFocus()
+        // Once more after AppKit has settled which window is key.
+        DispatchQueue.main.async { [weak self] in self?.updateViewerFocus() }
+    }
+
+    /// Keys are captured only while the window showing the page is the key window.
+    private func updateViewerFocus() {
+        let key = window.isKeyWindow || webView.window?.isKeyWindow == true
+        KeyCapture.shared.setViewerFocused(key && !window.isMiniaturized)
+    }
+
+    /// The window the page is in: WebKit's own window during element full screen.
+    private var pageWindow: NSWindow { webView.window ?? window }
+
+    /// Opens a link that leaves the host in the default browser. Web links only: the page
+    /// must not be able to start other apps or open local files through their URL schemes.
+    private func openExternally(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            Log.write("external link not opened: scheme=\(url.scheme ?? "none")")
+            return
+        }
+        _ = NSWorkspace.shared.open(url)
     }
 
     func windowWillEnterFullScreen(_ notification: Notification) { Log.write("window will enter full screen") }
@@ -79,6 +115,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     func showWindow() {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(webView)
+        updateViewerFocus()
     }
 
     func load(_ url: URL) {
@@ -115,13 +152,16 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
     }
 
-    /// Shows a line under the window title only when the app cannot do its job for lack
-    /// of permission. The other capture states are deliberately not announced.
+    /// Shows a line under the window title only when the app cannot do its job: no
+    /// permission, or Secure Event Input hiding keys from it while the remote screen is in
+    /// front. The other capture states are deliberately not announced.
     func showCaptureState(_ status: KeyCapture.Status) {
         switch status {
         case .needsPermission:
             window.subtitle = "⚠︎ 손쉬운 사용 권한 필요 — 지금은 키가 이 Mac에서 처리됨"
-        case .secureInputBlocked, .armed, .localScreen, .released, .inactive:
+        case .secureInputBlocked:
+            window.subtitle = "⚠︎ 보안 입력이 켜져 있음 — ⌘Q 같은 단축키가 이 Mac에서 처리됨"
+        case .armed, .localScreen, .released, .inactive:
             window.subtitle = ""
         }
     }
@@ -182,8 +222,9 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
                 KeyCapture.shared.setRemoteShowing(remote)
             }
             let login = body["login"] as? Bool == true
+            let wasLogin = loginShowing
             loginShowing = login
-            if login { focusLoginField() }
+            if login { focusLoginField() } else if wasLogin { leaveLoginField() }
         case PageBridge.clipboardHandler:
             if let text = body["text"] as? String, text.utf8.count <= 16 * 1024 * 1024 {
                 let pasteboard = NSPasteboard.general
@@ -213,14 +254,31 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         }
     }
 
+    /// The sign-in form is gone. WebKit switches Secure Event Input on for a focused
+    /// password field, and that hides keys from the event tap. Take focus off the field and
+    /// let the web view give up and retake the keyboard, so WebKit re-evaluates it.
+    private func leaveLoginField() {
+        webView.evaluateJavaScript(PageBridge.blurLoginScript) { [weak self] _, _ in
+            guard let self, !self.loginShowing else { return }
+            let host = self.pageWindow
+            host.makeFirstResponder(nil)
+            host.makeFirstResponder(self.webView)
+        }
+    }
+
     /// True for a message from the main frame of the host page this window is connected to.
     func isConnectedHostPage(_ message: WKScriptMessage) -> Bool {
         message.frameInfo.isMainFrame && isCurrentOrigin(message.frameInfo.securityOrigin)
     }
 
     /// This Mac's clipboard as plain text, for the host page's clipboard sync. Only the
-    /// length is logged, never the text.
-    func localClipboardText() -> String {
+    /// length is logged, never the text. Nil while the remote screen is not in front: what
+    /// is copied in other apps while the viewer is in the background stays on this Mac.
+    func localClipboardText() -> String? {
+        guard KeyCapture.shared.remoteInFront else {
+            Log.write("clipboard read by page: refused, remote screen not in front")
+            return nil
+        }
         let text = NSPasteboard.general.string(forType: .string) ?? ""
         guard text.utf8.count <= 16 * 1024 * 1024 else {
             Log.write("clipboard read by page: text too large, returned empty")
@@ -267,7 +325,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         }
         // Anything leaving the host opens in the default browser instead of replacing the session.
         if navigationAction.targetFrame?.isMainFrame ?? true {
-            _ = NSWorkspace.shared.open(url)
+            openExternally(url)
             decisionHandler(.cancel)
             return
         }
@@ -308,8 +366,19 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        Log.write("web content process terminated, reloading")
         KeyCapture.shared.setRemoteShowing(false)
+        let now = ProcessInfo.processInfo.systemUptime
+        let again = lastContentProcessExit.map { now - $0 < 15 } ?? false
+        lastContentProcessExit = now
+        guard !again else {
+            // Twice in a row: ask instead of reloading in a loop.
+            Log.write("web content process terminated again, not reloading")
+            showLoadError(NSError(domain: "CokacRemoteViewer", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "페이지를 표시하는 프로세스가 연달아 종료되었습니다.",
+            ]))
+            return
+        }
+        Log.write("web content process terminated, reloading")
         reload()
     }
 
@@ -372,7 +441,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
-            _ = NSWorkspace.shared.open(url)
+            openExternally(url)
         }
         return nil
     }
@@ -382,7 +451,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         let alert = NSAlert()
         alert.messageText = message
         KeyCapture.shared.beginSuspend("page alert")
-        alert.beginSheetModal(for: window) { _ in
+        alert.beginSheetModal(for: pageWindow) { _ in
             KeyCapture.shared.endSuspend("page alert")
             completionHandler()
         }
@@ -395,7 +464,7 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         alert.addButton(withTitle: "확인")
         alert.addButton(withTitle: "취소")
         KeyCapture.shared.beginSuspend("page confirm")
-        alert.beginSheetModal(for: window) { response in
+        alert.beginSheetModal(for: pageWindow) { response in
             KeyCapture.shared.endSuspend("page confirm")
             completionHandler(response == .alertFirstButtonReturn)
         }
@@ -440,7 +509,11 @@ final class PageBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandler
             replyHandler(nil, "NotAllowedError")
             return
         }
-        replyHandler(owner.localClipboardText(), nil)
+        guard let text = owner.localClipboardText() else {
+            replyHandler(nil, "NotAllowedError")
+            return
+        }
+        replyHandler(text, nil)
     }
 
     /// Reports whether the remote screen is in front: the viewer is shown and the
@@ -513,6 +586,14 @@ final class PageBridge: NSObject, WKScriptMessageHandler, WKScriptMessageHandler
       return 'active=' + (a ? (a.id || a.tagName) : 'none') + ' hasFocus=' + document.hasFocus() +
         ' disabled=' + f.disabled + ' readOnly=' + f.readOnly + ' inert=' + !!f.closest('[inert]') +
         ' userSelect=' + style.webkitUserSelect + ' pointerEvents=' + style.pointerEvents;
+    })()
+    """
+
+    /// Takes focus off the password field once the sign-in form is gone.
+    static let blurLoginScript = """
+    (function () {
+      var f = document.getElementById('authToken');
+      if (f && document.activeElement === f) f.blur();
     })()
     """
 

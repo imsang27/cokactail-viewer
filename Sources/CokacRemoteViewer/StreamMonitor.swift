@@ -307,7 +307,9 @@ enum StreamMonitor {
         reset(active, 'visibility');
       });
       setInterval(() => {
-        if (!active) return;
+        // No connection to watch: keep the clock current, so the first tick of the next
+        // connection does not report the wait as a timer delay.
+        if (!active) { lastTick = performance.now(); return; }
         if (active.pc.connectionState === 'closed') {
           active.log('closed');
           unwatch(active);

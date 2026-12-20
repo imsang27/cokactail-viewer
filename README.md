@@ -37,6 +37,7 @@ Capture is off only in the cases below.
 | When | Why |
 |---|---|
 | Another app is in front | The event tap is switched off entirely. Keys typed in other apps never pass through this one. |
+| The viewer window is minimized, or another window of this app has the keyboard | Keys should not go to a remote screen you are not looking at. |
 | The host's sign-in form is showing | It is the only text field on the page, so typing has to stay local. |
 | One of this app's own dialogs is open | The connect dialog, an error, or a file chooser. |
 
@@ -44,7 +45,7 @@ Capture is off only in the cases below.
 
 - **This Mac → host:** `⌘V` is captured for the host too, and then the app performs a real paste in the page. The viewer's clipboard sync therefore behaves exactly as it does in Chrome.
 - **Host → this Mac:** the page's `navigator.clipboard.writeText` is received by the app and written to the system clipboard. Only requests from the connected host's page are honoured.
-- **Reading this Mac's clipboard:** when the host's clipboard changes, the page reads this Mac's clipboard text to keep the two in step. The app answers that read itself. Left to WebKit, a scripted clipboard read shows a small "Paste" button and freezes the whole page, picture included, until it is clicked, which cannot be done from the keyboard while every key goes to the host.
+- **Reading this Mac's clipboard:** when the host's clipboard changes, the page reads this Mac's clipboard text to keep the two in step. The app answers that read itself. Left to WebKit, a scripted clipboard read shows a small "Paste" button and freezes the whole page, picture included, until it is clicked, which cannot be done from the keyboard while every key goes to the host. The app answers only while it is in front and showing the remote screen, so text copied in other apps while the viewer is in the background is not handed to the host.
 
 ## When the picture freezes
 
@@ -83,7 +84,8 @@ The video diagnostics record only whether there was recent input, never which ke
 - **System shortcuts:** to back up the HID tap, the app turns macOS system shortcuts off while capturing (app switching, Spotlight, Mission Control, Spaces, screenshots, input source switching and so on), using the private API `CGSSetSymbolicHotKeyEnabled`, which AltTab also uses. They are restored the moment capture stops, and shortcuts that were already off are left alone.
 - **Abnormal exit:** on a crash, a signal handler restores the shortcuts at once. If the app was force-quit before it could, the next launch restores them. If `⌘Tab` stops working, start this app once and quit it.
 - **If the app hangs:** macOS switches off an event tap that stops responding, so the keyboard returns to your Mac. You can then force-quit with `⌘⌥⎋`.
-- **Secure keyboard entry:** when another app turns on Secure Event Input, macOS gives keys to no event tap, so keys stay on this Mac until that app turns it off. The app writes this to its log.
+- **Secure keyboard entry:** while Secure Event Input is on (a password field in another app, or the host's own sign-in field), macOS hides ordinary keys from every event tap. They are then handled on this Mac, so `⌘Q` quits this app instead of reaching the host. A warning is shown under the window title for as long as this lasts, and the log records which process switched it on. When the sign-in form closes, the app takes the keyboard away from the password field so that WebKit lets go of it.
+- **Links:** a link that leaves the host opens in your default browser, and only if it is an `http` or `https` link.
 
 ## Known limits
 
@@ -109,7 +111,9 @@ open "/Applications/CokacRemote Viewer.app"
 | `ViewerController.swift` | The WebKit window, page state and clipboard bridge, downloads, file chooser |
 | `AppDelegate.swift` | Menus, permission, and app activation |
 
-To test the video state decisions and recovery, run `node --test Tests/StreamMonitor.test.mjs` in the project root.
+To test the video state decisions and recovery, run `node --test Tests/StreamMonitor.test.mjs` in the project root. To test the key rules, run `swift test` on a Mac.
+
+Safari's Web Inspector can attach to the page only after `defaults write com.cokacdir.cokacremote.viewer WebInspector -bool YES` and a restart of the app.
 
 ### WebKit playout-delay regression test
 

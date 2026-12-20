@@ -2,6 +2,7 @@ import Foundation
 
 /// Keep the latest two 5 MiB segments across launches. File I/O stays off the
 /// HID tap and UI thread. Only the serial queue touches the writer and formatter.
+/// Lines go to the file only (mode 0600), not to the system log other processes can read.
 enum Log {
     static let url = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".cokacremoteclient/log.txt")
@@ -37,7 +38,6 @@ enum Log {
         let time = Date()
         queue.async {
             let text = message.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
-            NSLog("CokacRemoteViewer: %@", text)
             let data = Data((formatter.string(from: time) + " " + text + "\n").utf8)
             do {
                 if file == nil { try openFile() }

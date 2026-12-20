@@ -5,8 +5,10 @@ import Darwin
 
 /// Takes the keyboard away from macOS while the remote screen is in front.
 ///
-/// "Armed" means: Accessibility granted, this app frontmost, the viewer is showing the
-/// remote screen (not the access-token form), and no local dialog of this app is open. While armed, a HID-level event tap consumes every keyboard event (keys, modifiers,
+/// "Armed" means: Accessibility granted, this app frontmost, the viewer window has the
+/// keyboard (it is the key window, so not minimized or behind another window of this app),
+/// the viewer is showing the remote screen (not the access-token form), and no local dialog
+/// of this app is open. While armed, a HID-level event tap consumes every keyboard event (keys, modifiers,
 /// Caps Lock, Fn, media keys) before WindowServer acts on it, and KeyRouter decides what to
 /// forward to the host. The single exception is ⌃⌥⇧⌘⎋: it hands the keyboard back to macOS
 /// and hides the app; activating the app again re-arms capture.
@@ -37,11 +39,16 @@ final class KeyCapture: @unchecked Sendable {
     private(set) var armed = false
     private(set) var secureInputBlocked = false
     var tapInstalled: Bool { tap != nil }
+    /// The page shows the remote screen and this app is in front.
+    var remoteInFront: Bool { appActive && remoteShowing }
 
     private var router = KeyRouter()
     private var appActive = false
     private var remoteShowing = false
+    private var viewerFocused = false
     private var released = false
+    /// Keys whose press was written to the log, so their release is written too.
+    private var loggedDown = Set<Int64>()
     private var suspendCount = 0
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -53,7 +60,7 @@ final class KeyCapture: @unchecked Sendable {
         if tap == nil { return .needsPermission }
         if armed { return secureInputBlocked ? .secureInputBlocked : .armed }
         if released { return .released }
-        if appActive && (!remoteShowing || suspendCount > 0) { return .localScreen }
+        if appActive && viewerFocused && (!remoteShowing || suspendCount > 0) { return .localScreen }
         return .inactive
     }
 
@@ -106,10 +113,19 @@ final class KeyCapture: @unchecked Sendable {
         }
         let blocked = IsSecureEventInputEnabled()
         if blocked != secureInputBlocked {
-            Log.write("secure event input \(blocked ? "ON (taps cannot see keys)" : "off")")
+            Log.write("secure event input \(blocked ? "ON (taps cannot see keys) owner: " + Self.secureInputOwner() : "off")")
             secureInputBlocked = blocked
             onStateChange?()
         }
+    }
+
+    /// The process that switched Secure Event Input on, for the log.
+    private static func secureInputOwner() -> String {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let number = session["kCGSSessionSecureInputPID"] as? NSNumber else { return "unknown" }
+        let pid = number.int32Value
+        if pid == getpid() { return "pid=\(pid) (this app)" }
+        return "pid=\(pid) app=\(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?")"
     }
 
     /// The tap only runs while this app is frontmost: other apps' keystrokes never pass
@@ -124,6 +140,7 @@ final class KeyCapture: @unchecked Sendable {
                 send(forward, flags: [])
             }
             router.forgetSwallowedKeys()
+            loggedDown.removeAll()
         }
         if let port = tap {
             CGEvent.tapEnable(tap: port, enable: active)
@@ -135,6 +152,15 @@ final class KeyCapture: @unchecked Sendable {
     func setRemoteShowing(_ showing: Bool) {
         if showing != remoteShowing { Log.write("remote screen \(showing ? "showing" : "not showing")") }
         remoteShowing = showing
+        update()
+    }
+
+    /// Whether the window that shows the page is the key window. A minimized viewer, or one
+    /// behind another window of this app, must not take keys the user cannot see land.
+    func setViewerFocused(_ focused: Bool) {
+        guard focused != viewerFocused else { return }
+        Log.write("viewer window \(focused ? "has" : "lost") the keyboard")
+        viewerFocused = focused
         update()
     }
 
@@ -163,9 +189,9 @@ final class KeyCapture: @unchecked Sendable {
     }
 
     private func update() {
-        let shouldArm = tap != nil && appActive && remoteShowing && suspendCount == 0 && !released
+        let shouldArm = tap != nil && appActive && viewerFocused && remoteShowing && suspendCount == 0 && !released
         if shouldArm != armed {
-            Log.write("armed=\(shouldArm) (tap=\(tap != nil) appActive=\(appActive) remoteShowing=\(remoteShowing) suspend=\(suspendCount) released=\(released))")
+            Log.write("armed=\(shouldArm) (tap=\(tap != nil) appActive=\(appActive) viewerFocused=\(viewerFocused) remoteShowing=\(remoteShowing) suspend=\(suspendCount) released=\(released))")
             armed = shouldArm
             let capsOn = CGEventSource.flagsState(.hidSystemState).contains(.maskAlphaShift)
             router.setArmed(shouldArm, capsLockOn: capsOn)
@@ -219,7 +245,7 @@ final class KeyCapture: @unchecked Sendable {
         }
 
         let outcome = router.route(routed, flags: flags)
-        if Self.shouldLog(routed, flags: flags) {
+        if shouldLog(routed, flags: flags) {
             Log.write("key \(routed) flags=0x\(String(flags.rawValue, radix: 16)) armed=\(armed) consume=\(outcome.consume) forwards=\(outcome.forwards.map { ($0.down ? "+" : "-") + $0.entry.code })")
         }
         for forward in outcome.forwards {
@@ -235,13 +261,19 @@ final class KeyCapture: @unchecked Sendable {
     }
 
     /// Logged: Cmd/Ctrl chords, modifier and media keys. Plain typing is never written to
-    /// the log file (it may be a password typed on the host).
-    private static func shouldLog(_ event: KeyRouter.Event, flags: KeyRouter.Flags) -> Bool {
+    /// the log file (it may be a password typed on the host). The release of a key whose
+    /// press was logged is logged too, even if the modifier was let go first, so the log
+    /// shows every logged press ending.
+    private func shouldLog(_ event: KeyRouter.Event, flags: KeyRouter.Flags) -> Bool {
+        let chord = flags.contains(.command) || flags.contains(.control)
         switch event {
         case .flagsChanged, .media:
             return true
-        case .keyDown, .keyUp:
-            return flags.contains(.command) || flags.contains(.control)
+        case let .keyDown(keyCode, _):
+            if chord { loggedDown.insert(keyCode) }
+            return chord
+        case let .keyUp(keyCode):
+            return loggedDown.remove(keyCode) != nil || chord
         }
     }
 

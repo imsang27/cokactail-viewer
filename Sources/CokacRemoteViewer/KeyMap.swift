@@ -15,6 +15,8 @@ enum KeyMap {
 
     /// NX_KEYTYPE_* media keys (aux control buttons) the host can receive.
     /// Brightness, keyboard illumination and eject have no host code: they are dropped.
+    /// Apple keyboards report the next and previous track keys as FAST (19) and REWIND (20);
+    /// NEXT (17) and PREVIOUS (18) come from other keyboards.
     static let media: [Int: Entry] = [
         0: Entry(code: "AudioVolumeUp", key: "AudioVolumeUp", shiftedKey: nil, legacyKeyCode: 175, location: 0),
         1: Entry(code: "AudioVolumeDown", key: "AudioVolumeDown", shiftedKey: nil, legacyKeyCode: 174, location: 0),
@@ -22,6 +24,8 @@ enum KeyMap {
         16: Entry(code: "MediaPlayPause", key: "MediaPlayPause", shiftedKey: nil, legacyKeyCode: 179, location: 0),
         17: Entry(code: "MediaTrackNext", key: "MediaTrackNext", shiftedKey: nil, legacyKeyCode: 176, location: 0),
         18: Entry(code: "MediaTrackPrevious", key: "MediaTrackPrevious", shiftedKey: nil, legacyKeyCode: 177, location: 0),
+        19: Entry(code: "MediaTrackNext", key: "MediaTrackNext", shiftedKey: nil, legacyKeyCode: 176, location: 0),
+        20: Entry(code: "MediaTrackPrevious", key: "MediaTrackPrevious", shiftedKey: nil, legacyKeyCode: 177, location: 0),
     ]
 
     private static func buildKeys() -> [Int64: Entry] {
