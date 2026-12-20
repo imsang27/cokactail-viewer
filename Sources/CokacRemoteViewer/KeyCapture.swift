@@ -59,6 +59,9 @@ final class KeyCapture: @unchecked Sendable {
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var localMonitor: Any?
+    /// How often Secure Event Input was taken back from this app's own web view since
+    /// capture was last armed (a bound, in case it keeps coming back).
+    private var secureInputReleases = 0
 
     private static let systemDefinedType: UInt32 = 14 // NX_SYSDEFINED
     private static let auxControlButtonsSubtype: Int16 = 8 // NX_SUBTYPE_AUX_CONTROL_BUTTONS
@@ -127,7 +130,18 @@ final class KeyCapture: @unchecked Sendable {
         if let port = tap, appActive, !CGEvent.tapIsEnabled(tap: port) {
             CGEvent.tapEnable(tap: port, enable: true)
         }
-        let blocked = IsSecureEventInputEnabled()
+        var blocked = IsSecureEventInputEnabled()
+        if blocked && armed && secureInputReleases < 16 && Self.secureInputOwnerPID() == getpid() {
+            // WebKit switches Secure Event Input on for the host's password field, in this
+            // process, and can leave it on after the sign-in form is gone. On the remote
+            // screen nothing is typed into this Mac, and while it is on the tap cannot see
+            // ordinary keys: another app's global shortcut (a window manager's ⌃⌥←, say)
+            // would then act on this Mac. It is this process's own switch, so turn it off.
+            _ = DisableSecureEventInput()
+            secureInputReleases += 1
+            blocked = IsSecureEventInputEnabled()
+            Log.write("secure event input was held by this app's web view on the remote screen: released (\(secureInputReleases)), now \(blocked ? "still on" : "off")")
+        }
         if blocked != secureInputBlocked {
             Log.write("secure event input \(blocked ? "ON (keys reach the app instead of the tap) owner: " + Self.secureInputOwner() : "off")")
             secureInputBlocked = blocked
@@ -136,10 +150,14 @@ final class KeyCapture: @unchecked Sendable {
     }
 
     /// The process that switched Secure Event Input on, for the log.
-    private static func secureInputOwner() -> String {
+    private static func secureInputOwnerPID() -> pid_t? {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
-              let number = session["kCGSSessionSecureInputPID"] as? NSNumber else { return "unknown" }
-        let pid = number.int32Value
+              let number = session["kCGSSessionSecureInputPID"] as? NSNumber else { return nil }
+        return number.int32Value
+    }
+
+    private static func secureInputOwner() -> String {
+        guard let pid = secureInputOwnerPID() else { return "unknown" }
         if pid == getpid() { return "pid=\(pid) (this app)" }
         return "pid=\(pid) app=\(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?")"
     }
@@ -213,6 +231,8 @@ final class KeyCapture: @unchecked Sendable {
             router.setArmed(shouldArm, capsLockOn: capsOn)
             if shouldArm {
                 SymbolicHotKeys.disable()
+                secureInputReleases = 0
+                checkHealth()
             } else {
                 SymbolicHotKeys.restore()
             }
