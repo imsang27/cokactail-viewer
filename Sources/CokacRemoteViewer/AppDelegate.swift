@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                            name: NSApplication.didResignActiveNotification, object: nil)
 
         _ = capture.installTapIfPossible(prompt: true)
+        capture.installLocalMonitor()
         healthTimer = Timer.scheduledTimer(timeInterval: 1.0, target: self, selector: #selector(healthTick(_:)),
                                            userInfo: nil, repeats: true)
 

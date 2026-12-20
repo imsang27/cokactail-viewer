@@ -70,6 +70,17 @@ struct KeyRouter {
         swallowedDown.removeAll()
     }
 
+    /// Whether the event belongs to a key whose press was forwarded or eaten, so that its
+    /// repeats and release are this router's to handle even when not armed.
+    func isTracking(_ event: Event) -> Bool {
+        switch event {
+        case let .keyDown(keyCode, _), let .keyUp(keyCode), let .flagsChanged(keyCode):
+            return forwardedDown.contains(keyCode) || swallowedDown.contains(keyCode)
+        case .media:
+            return false
+        }
+    }
+
     /// Releases every key still held on the host (used when handing the keyboard back).
     mutating func releaseHeldKeys() -> [Forward] {
         let held = forwardedDown.sorted().compactMap { KeyMap.keys[$0] }

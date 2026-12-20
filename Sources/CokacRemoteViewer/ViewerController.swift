@@ -152,16 +152,14 @@ final class ViewerController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDo
         NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
     }
 
-    /// Shows a line under the window title only when the app cannot do its job: no
-    /// permission, or Secure Event Input hiding keys from it while the remote screen is in
-    /// front. The other capture states are deliberately not announced.
+    /// Shows a line under the window title only when the app cannot do its job for lack
+    /// of permission. The other capture states are deliberately not announced: under Secure
+    /// Event Input the keys still go to the host, through the app's own event stream.
     func showCaptureState(_ status: KeyCapture.Status) {
         switch status {
         case .needsPermission:
             window.subtitle = "⚠︎ 손쉬운 사용 권한 필요 — 지금은 키가 이 Mac에서 처리됨"
-        case .secureInputBlocked:
-            window.subtitle = "⚠︎ 보안 입력이 켜져 있음 — ⌘Q 같은 단축키가 이 Mac에서 처리됨"
-        case .armed, .localScreen, .released, .inactive:
+        case .secureInputBlocked, .armed, .localScreen, .released, .inactive:
             window.subtitle = ""
         }
     }

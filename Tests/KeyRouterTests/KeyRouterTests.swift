@@ -71,6 +71,18 @@ final class KeyRouterTests: XCTestCase {
         XCTAssertEqual(codes(up), ["-KeyA"])
     }
 
+    func testTracksOnlyKeysItTook() {
+        var router = armedRouter()
+        XCTAssertFalse(router.isTracking(.keyUp(keyCode: keyA)))
+        _ = router.route(.keyDown(keyCode: keyA, isRepeat: false), flags: noModifiers)
+        _ = router.route(.keyDown(keyCode: unknownKey, isRepeat: false), flags: noModifiers)
+        XCTAssertTrue(router.isTracking(.keyUp(keyCode: keyA)))
+        XCTAssertTrue(router.isTracking(.keyDown(keyCode: unknownKey, isRepeat: true)))
+        XCTAssertFalse(router.isTracking(.media(nxKey: 0, down: false, isRepeat: false)))
+        _ = router.route(.keyUp(keyCode: keyA), flags: noModifiers)
+        XCTAssertFalse(router.isTracking(.keyUp(keyCode: keyA)))
+    }
+
     func testReleaseOfAKeyPressedBeforeArmingIsLeftToMacOS() {
         var router = armedRouter()
         XCTAssertEqual(router.route(.keyUp(keyCode: keyA), flags: noModifiers), .pass)

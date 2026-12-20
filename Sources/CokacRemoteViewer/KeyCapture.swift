@@ -13,6 +13,12 @@ import Darwin
 /// forward to the host. The single exception is ⌃⌥⇧⌘⎋: it hands the keyboard back to macOS
 /// and hides the app; activating the app again re-arms capture.
 ///
+/// Secure Event Input (a focused password field, here or in another app) hides ordinary keys
+/// from every event tap. Those keys then arrive as normal events of this app, where a menu
+/// shortcut such as ⌘Q would act on this Mac. A local event monitor is the second line: it
+/// sees every key event of this app before any menu or view does, and sends it down the
+/// same path as the tap. Whatever the tap already consumed never gets that far.
+///
 /// All state is touched on the main thread: the tap's run loop source lives on the main run
 /// loop, and every other caller is main-thread UI code.
 final class KeyCapture: @unchecked Sendable {
@@ -52,6 +58,7 @@ final class KeyCapture: @unchecked Sendable {
     private var suspendCount = 0
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var localMonitor: Any?
 
     private static let systemDefinedType: UInt32 = 14 // NX_SYSDEFINED
     private static let auxControlButtonsSubtype: Int16 = 8 // NX_SUBTYPE_AUX_CONTROL_BUTTONS
@@ -105,6 +112,15 @@ final class KeyCapture: @unchecked Sendable {
         return true
     }
 
+    /// Catches the keys the tap is not shown (Secure Event Input) before AppKit acts on them.
+    func installLocalMonitor() {
+        guard localMonitor == nil else { return }
+        let mask: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .systemDefined]
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [unowned self] event in
+            self.handleLocal(event) ? nil : event
+        }
+    }
+
     /// Periodic check: re-enables a tap macOS switched off and notices Secure Event Input
     /// (another app's secure keyboard entry blinds every event tap).
     func checkHealth() {
@@ -113,7 +129,7 @@ final class KeyCapture: @unchecked Sendable {
         }
         let blocked = IsSecureEventInputEnabled()
         if blocked != secureInputBlocked {
-            Log.write("secure event input \(blocked ? "ON (taps cannot see keys) owner: " + Self.secureInputOwner() : "off")")
+            Log.write("secure event input \(blocked ? "ON (keys reach the app instead of the tap) owner: " + Self.secureInputOwner() : "off")")
             secureInputBlocked = blocked
             onStateChange?()
         }
@@ -244,9 +260,39 @@ final class KeyCapture: @unchecked Sendable {
             routed = media
         }
 
+        return process(routed, flags: flags, viaApp: false) ? nil : pass
+    }
+
+    /// A key event that reached this app instead of being consumed by the tap. True if it
+    /// was taken (sent to the host or dropped) and must not be dispatched any further.
+    private func handleLocal(_ event: NSEvent) -> Bool {
+        let routed: KeyRouter.Event
+        switch event.type {
+        case .keyDown:
+            routed = .keyDown(keyCode: Int64(event.keyCode), isRepeat: event.isARepeat)
+        case .keyUp:
+            routed = .keyUp(keyCode: Int64(event.keyCode))
+        case .flagsChanged:
+            routed = .flagsChanged(keyCode: Int64(event.keyCode))
+        case .systemDefined:
+            guard let media = Self.mediaKey(from: event) else { return false }
+            routed = media
+        default:
+            return false
+        }
+        // Not capturing and not a key this app is still holding on the host: the tap has
+        // already let it pass, so leave it to the sign-in form or the local dialog.
+        guard armed || router.isTracking(routed) else { return false }
+        let raw = event.cgEvent?.flags.rawValue ?? UInt64(event.modifierFlags.rawValue)
+        return process(routed, flags: KeyRouter.Flags(rawValue: raw), viaApp: true)
+    }
+
+    /// Routes one key event, from the tap or from the app's own event stream. True if the
+    /// event was consumed.
+    private func process(_ routed: KeyRouter.Event, flags: KeyRouter.Flags, viaApp: Bool) -> Bool {
         let outcome = router.route(routed, flags: flags)
         if shouldLog(routed, flags: flags) {
-            Log.write("key \(routed) flags=0x\(String(flags.rawValue, radix: 16)) armed=\(armed) consume=\(outcome.consume) forwards=\(outcome.forwards.map { ($0.down ? "+" : "-") + $0.entry.code })")
+            Log.write("key \(routed) flags=0x\(String(flags.rawValue, radix: 16)) armed=\(armed) consume=\(outcome.consume) forwards=\(outcome.forwards.map { ($0.down ? "+" : "-") + $0.entry.code })\(viaApp ? " via=app" : "")")
         }
         for forward in outcome.forwards {
             send(forward, flags: flags)
@@ -257,7 +303,7 @@ final class KeyCapture: @unchecked Sendable {
         if outcome.release {
             releaseToMacOS()
         }
-        return outcome.consume ? nil : pass
+        return outcome.consume
     }
 
     /// Logged: Cmd/Ctrl chords, modifier and media keys. Plain typing is never written to
@@ -278,8 +324,12 @@ final class KeyCapture: @unchecked Sendable {
     }
 
     private static func mediaKey(from event: CGEvent) -> KeyRouter.Event? {
-        guard let nsEvent = NSEvent(cgEvent: event),
-              nsEvent.subtype.rawValue == auxControlButtonsSubtype else { return nil }
+        guard let nsEvent = NSEvent(cgEvent: event) else { return nil }
+        return mediaKey(from: nsEvent)
+    }
+
+    private static func mediaKey(from nsEvent: NSEvent) -> KeyRouter.Event? {
+        guard nsEvent.subtype.rawValue == auxControlButtonsSubtype else { return nil }
         let data = nsEvent.data1
         let nxKey = (data & 0xFFFF_0000) >> 16
         let state = (data & 0xFF00) >> 8
