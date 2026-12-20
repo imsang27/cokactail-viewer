@@ -7,7 +7,8 @@
 #   ALLOW_DIRTY=1 scripts/make-dmg.sh          # build with uncommitted changes (not for a real release)
 #   NO_TAG=1 scripts/make-dmg.sh               # do not create the git tag
 #
-# Nothing is pushed or published: the script ends by printing the commands for that.
+# Nothing is pushed or published: the script ends by printing the commands for that
+# (git push, opening the release page, and copying the title and the notes).
 # The app is distributed under AGPL-3.0, so a release is always built from a commit and
 # tagged: that tag is the corresponding source of the binary.
 set -euo pipefail
@@ -193,13 +194,26 @@ for asset in "$DMG" "$SUMS" "$NOTES"; do
   printf '  %s (%s bytes)\n' "$asset" "$(stat -f %z "$asset")"
 done
 echo
-echo "Nothing has been pushed or published. Next:"
-echo "  git push origin HEAD $TAG"
+TITLE="$APP_NAME $VERSION"
+echo "Nothing has been pushed or published. Next, from this folder:"
+echo
+echo "1. Push the commit and the tag:"
+echo "     git push origin HEAD $TAG"
+echo
+echo "2. Open the page for the new release:"
+echo "     open \"$REPO_URL/releases/new?tag=$TAG\""
+echo
+echo "3. Release title: $TITLE"
+echo "   Copy it to the clipboard:"
+echo "     printf '%s' \"$TITLE\" | pbcopy"
+echo
+echo "4. Release notes. Copy them to the clipboard:"
+echo "     pbcopy < \"$NOTES\""
+echo
+echo "5. Attach these two files (this shows them in Finder):"
+echo "     open -R \"$DMG\" \"$SUMS\""
 if command -v gh >/dev/null 2>&1; then
-  echo "  gh release create $TAG --repo kstost/cokactail-viewer --title \"CokacRemote Viewer $VERSION\" --notes-file $NOTES $DMG $SUMS"
-else
-  echo "  then create the release at $REPO_URL/releases/new?tag=$TAG"
-  echo "  with the notes from $NOTES and these files attached:"
-  echo "    $DMG"
-  echo "    $SUMS"
+  echo
+  echo "Or, instead of steps 2 to 5:"
+  echo "     gh release create $TAG --repo kstost/cokactail-viewer --title \"$TITLE\" --notes-file \"$NOTES\" \"$DMG\" \"$SUMS\""
 fi
