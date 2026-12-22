@@ -231,7 +231,7 @@ namespace CokacRemoteViewer
             else if ((key.flags & NativeMethods.LLKHF_EXTENDED) != 0) scan |= 0xE000;
 
             Outcome outcome;
-            bool log, armed;
+            bool log, armed, done;
             lock (gate)
             {
                 armed = router.Armed;
@@ -241,6 +241,7 @@ namespace CokacRemoteViewer
                 if (armed && !foreground && down) return false;
                 outcome = router.Route(scan, vk, down);
                 log = ShouldLog(scan, vk, down, outcome);
+                done = !router.Armed && !router.IsTracking;
             }
             if (log)
                 Log.Write("key " + (down ? "down" : "up") + " vk=0x" + vk.ToString("x2") + " scan=0x" + scan.ToString("x") +
@@ -248,6 +249,7 @@ namespace CokacRemoteViewer
                           " forwards=[" + string.Join(" ", outcome.Forwards) + "]");
             if (outcome.Forwards.Count > 0 || outcome.Release)
                 window.Post(delegate { Deliver(outcome); }, null);
+            if (done) window.Post(delegate { UpdateHook(); }, null); // the last leftover key is up
             return outcome.Consume;
         }
 

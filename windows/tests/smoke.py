@@ -5,7 +5,7 @@ minute. Needs a Windows desktop session and only the Python standard library.
 
     python windows/tests/smoke.py [--screenshots FOLDER]
 """
-import argparse, ctypes, http.server, json, os, pathlib, queue, subprocess, threading, time
+import argparse, ctypes, http.server, json, os, pathlib, queue, socket, subprocess, threading, time
 from ctypes import wintypes
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -39,6 +39,7 @@ function key(e) {
     }, { once: true });
   } else e.preventDefault();
 }
+$('stage').addEventListener('click', () => { if (window.wantFullScreen) $('stage').requestFullscreen(); });
 $('authToken').addEventListener('input', e => report('typed', { text: e.target.value }));
 new EventSource('/commands').onmessage = async e => {
   try { report('result', { value: await eval(e.data) ?? null }); } catch (x) { report('result', { error: String(x) }); }
@@ -51,6 +52,7 @@ kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
 user32.GetForegroundWindow.restype = user32.FindWindowW.restype = wintypes.HWND
 for name in ('IsIconic', 'SetForegroundWindow', 'IsWindow'):
     getattr(user32, name).argtypes = [wintypes.HWND]
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -69,7 +71,8 @@ class INPUT(ctypes.Structure):
 
 
 CTRL, ALT, SHIFT, WIN = 0x1D, 0x38, 0x2A, 0xE05B
-ESC, TAB, A, B, C, V = 0x01, 0x0F, 0x1E, 0x30, 0x2E, 0x2F
+ESC, TAB, ENTER, A, B, C, V = 0x01, 0x0F, 0x1C, 0x1E, 0x30, 0x2E, 0x2F
+HOME, END = 0xE047, 0xE04F
 
 
 def press(scan, down):
@@ -83,6 +86,27 @@ def press(scan, down):
 def chord(*scans):
     for scan in scans: press(scan, True)
     for scan in reversed(scans): press(scan, False)
+
+
+def type_text(text):
+    for char in text:
+        for flags in (4, 6):
+            event = INPUT(type=1)
+            event.u.ki = KEYBDINPUT(0, ord(char), flags, 0, 0)
+            assert user32.SendInput(1, ctypes.byref(event), ctypes.sizeof(INPUT)) == 1
+        time.sleep(0.01)
+
+
+def foreground_title():
+    text = ctypes.create_unicode_buffer(200)
+    user32.GetWindowTextW(user32.GetForegroundWindow(), text, 200)
+    return text.value
+
+
+def window_rect(window):
+    rect = wintypes.RECT()
+    user32.GetWindowRect(window, ctypes.byref(rect))
+    return rect.left, rect.top, rect.right, rect.bottom
 
 
 reports, commands = queue.Queue(), queue.Queue()
@@ -173,9 +197,28 @@ def main():
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    app = subprocess.Popen([str(EXE), f'http://127.0.0.1:{server.server_port}/'])
+    with socket.socket() as unused:
+        unused.bind(('127.0.0.1', 0))
+        nobody = unused.getsockname()[1]
+    app = subprocess.Popen([str(EXE), f'http://127.0.0.1:{nobody}/'])
     try:
-        expect('loaded', timeout=60)
+        # A host that does not answer: the app says so and asks for another address.
+        wait_for(lambda: 'load error' in log(), 'the error', timeout=60)
+        dialog = wait_for(lambda: user32.FindWindowW('#32770', 'CokacRemote Viewer'), 'the error dialog')
+        time.sleep(1)
+        press(ALT, True); press(ALT, False)
+        user32.SetForegroundWindow(dialog)
+        time.sleep(0.5)
+        screenshot('0-no-answer')
+        chord(ESC)
+        wait_for(lambda: foreground_title() == 'CokacRemote \ud638\uc2a4\ud2b8\uc5d0 \uc5f0\uacb0', 'the connect dialog')
+        time.sleep(0.5)
+        chord(END); chord(SHIFT, HOME)
+        type_text(f'http://127.0.0.1:{server.server_port}')
+        screenshot('0-connect')
+        chord(ENTER)
+        expect('loaded', timeout=30)
+        print('ok    a host that does not answer, then another address', flush=True)
         window = wait_for(lambda: user32.FindWindowW(None, 'CokacRemote Viewer \u2014 127.0.0.1'), 'the window')
 
         def to_front():
@@ -234,13 +277,37 @@ def main():
         equal(in_page('1 + 1'), 2)
         step('a link that starts another program is refused')
 
+        in_page("void setTimeout(() => { alert('from the page'); report('closed'); }, 0)")
+        wait_for(lambda: not is_armed(), 'the keyboard for the dialog')
+        time.sleep(0.5)
+        chord(ENTER)
+        expect('closed')
+        wait_for(is_armed, 'capture')
+        time.sleep(0.2)
+        step('a dialog of the page gets the keyboard')
+
+        before = window_rect(window)
+        in_page('window.wantFullScreen = true')
+        user32.SetCursorPos((before[0] + before[2]) // 2, (before[1] + before[3]) // 2)
+        user32.mouse_event(2, 0, 0, 0, 0); user32.mouse_event(4, 0, 0, 0, 0)
+        whole = (0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
+        wait_for(lambda: window_rect(window) == whole, 'full screen')
+        wait_for(is_armed, 'capture')
+        chord(ESC)
+        equal(keys(2), ['+Escape', '-Escape'])
+        equal(in_page('!!document.fullscreenElement'), True)
+        screenshot('2-full-screen')
+        in_page('window.wantFullScreen = false; void document.exitFullscreen()')
+        wait_for(lambda: window_rect(window) == before, 'the window as it was')
+        step('full screen')
+
         for scan in (CTRL, ALT, SHIFT, WIN): press(scan, True)
         equal(keys(4), ['+ControlLeft', '+AltLeft', '+ShiftLeft', '+MetaLeft'])
         press(ESC, True)
         wait_for(lambda: user32.IsIconic(window), 'the window to be minimized')
         equal(sorted(keys(4)), ['-AltLeft', '-ControlLeft', '-MetaLeft', '-ShiftLeft'])
         for scan in (ESC, WIN, SHIFT, ALT, CTRL): press(scan, False)
-        wait_for(lambda: 'keyboard hook removed' in log(), 'the hook to go')
+        wait_for(lambda: 'keyboard hook removed' in log(), 'the hook to go', timeout=2)
         equal([vk for vk in (0x10, 0x11, 0x12, 0x5B) if user32.GetAsyncKeyState(vk) & 0x8000], [])
         chord(C)
         quiet()
