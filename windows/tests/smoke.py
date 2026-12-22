@@ -227,9 +227,12 @@ def main():
         wait_for(lambda: powershell('Get-Clipboard').split() == ['from', 'the', 'host', 'line', '2'], 'the clipboard')
         step('the page reads and writes the clipboard through the app')
 
-        in_page("void window.open('file:///C:/Windows/')")
-        wait_for(lambda: 'external link not opened' in log(), 'the refused link')
-        step('a link to a local file is not opened')
+        in_page("void (location.href = 'ms-settings:about')")
+        wait_for(lambda: 'external link not opened' in log() or 'external program not started' in log(), 'the refused link')
+        time.sleep(1)
+        equal(user32.GetForegroundWindow(), window)
+        equal(in_page('1 + 1'), 2)
+        step('a link that starts another program is refused')
 
         for scan in (CTRL, ALT, SHIFT, WIN): press(scan, True)
         equal(keys(4), ['+ControlLeft', '+AltLeft', '+ShiftLeft', '+MetaLeft'])

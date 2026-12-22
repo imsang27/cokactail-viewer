@@ -147,6 +147,8 @@ namespace CokacRemoteViewer
             core.NavigationStarting += OnNavigationStarting;
             core.NavigationCompleted += OnNavigationCompleted;
             core.NewWindowRequested += (sender, e) => { e.Handled = true; OpenExternally(e.Uri); };
+            // mailto:, ms-settings: and the like would start other programs, from a frame too.
+            core.LaunchingExternalUriScheme += (sender, e) => { e.Cancel = true; Log.Write("external program not started"); };
             core.ScriptDialogOpening += OnScriptDialog;
             core.ProcessFailed += OnProcessFailed;
             core.ContainsFullScreenElementChanged += delegate
