@@ -206,9 +206,11 @@ def main():
         wait_for(lambda: 'load error' in log(), 'the error', timeout=60)
         dialog = wait_for(lambda: user32.FindWindowW('#32770', 'CokacRemote Viewer'), 'the error dialog')
         time.sleep(1)
-        press(ALT, True); press(ALT, False)
-        user32.SetForegroundWindow(dialog)
-        time.sleep(0.5)
+        if user32.GetForegroundWindow() != dialog:
+            press(ALT, True); press(ALT, False)
+            user32.SetForegroundWindow(dialog)
+        time.sleep(3)
+        equal(log().count('navigation started'), 1)  # nothing goes on behind the message
         screenshot('0-no-answer')
         chord(ESC)
         wait_for(lambda: foreground_title() == 'CokacRemote \ud638\uc2a4\ud2b8\uc5d0 \uc5f0\uacb0', 'the connect dialog')

@@ -103,7 +103,9 @@ namespace CokacRemoteViewer
             Exception failure = null;
             try
             {
-                var options = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required");
+                // Without auto-reload: Chromium would go on connecting behind the error message.
+                var options = new CoreWebView2EnvironmentOptions(
+                    "--autoplay-policy=no-user-gesture-required --disable-auto-reload");
                 CoreWebView2Environment environment = await CoreWebView2Environment.CreateAsync(
                     null, Path.Combine(folder, "WebView2"), options);
                 await webView.EnsureCoreWebView2Async(environment);
@@ -360,7 +362,8 @@ namespace CokacRemoteViewer
                 || e.WebErrorStatus == CoreWebView2WebErrorStatus.ConnectionAborted) return;
             // The host answered, with an error page of its own.
             if (e.HttpStatusCode != 0) return;
-            ShowLoadError(e.WebErrorStatus.ToString());
+            ShowLoadError("호스트가 켜져 있는지, 이 PC가 Tailscale에 연결되어 있는지, 주소가 맞는지 확인하세요. ("
+                + e.WebErrorStatus + ")");
         }
 
         private async void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
