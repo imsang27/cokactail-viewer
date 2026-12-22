@@ -130,6 +130,16 @@ It plays a single-colour H.264 video while switching the receiver target automat
 
 Raise the version in `Packaging/Info.plist`, commit, and run `scripts/make-dmg.sh` on a Mac. It finds the certificate and the notarization profile, builds, signs and notarizes, writes the DMG, `SHA256SUMS.txt` and release notes to `dist/`, and tags the commit `v<version>`. It does not push or publish; it ends by printing the commands for that. `scripts/make-dmg.sh --help` lists the options.
 
+## Disclaimer
+
+CokacRemote Viewer is provided free of charge, "AS IS", without warranty of any kind, either express or implied. The software may contain bugs, errors, security vulnerabilities, or other defects and is not guaranteed to operate correctly, reliably, or securely under all circumstances.
+
+**Use this software entirely at your own risk.**
+
+To the maximum extent permitted by applicable law, the developers and contributors shall not be held liable for any damages or losses arising from the use of or inability to use this software, including but not limited to data loss, data corruption, privacy breaches, unauthorized access, unintended remote actions, system failures, financial losses, business interruptions, or any other direct, indirect, incidental, or consequential damages.
+
+Users are responsible for maintaining appropriate backups, implementing adequate security measures, and ensuring that the software is suitable for their intended use.
+
 ## License
 
 CokacRemote Viewer is released under the [GNU Affero General Public License v3.0](LICENSE). The source code is at <https://github.com/kstost/cokactail-viewer>.
