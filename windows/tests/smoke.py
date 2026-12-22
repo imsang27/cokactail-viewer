@@ -264,6 +264,9 @@ def main():
         step('the app quits')
     except BaseException:
         screenshot('failure')
+        chord(CTRL, B)  # shows in the log what happens to a key
+        time.sleep(0.5)
+        print('foreground', user32.GetForegroundWindow(), 'reports', list(reports.queue))
         raise
     finally:
         if app.poll() is None: app.kill()

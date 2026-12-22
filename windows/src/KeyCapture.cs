@@ -115,8 +115,6 @@ namespace CokacRemoteViewer
             bool shouldArm = active && remoteShowing && suspendCount == 0 && !released;
             if (shouldArm != Armed)
             {
-                Log.Write("armed=" + shouldArm + " (active=" + active + " remoteShowing=" + remoteShowing +
-                          " suspend=" + suspendCount + " released=" + released + ")");
                 if (shouldArm)
                 {
                     List<int> held = Enumerable.Range(0x08, 0xF7)
@@ -124,12 +122,15 @@ namespace CokacRemoteViewer
                         .Where(vk => (vk < 0x10 || vk > 0x12) && NativeMethods.GetAsyncKeyState(vk) < 0).ToList();
                     bool caps = (NativeMethods.GetKeyState(0x14) & 1) != 0;
                     lock (gate) router.Arm(held, caps);
+                    if (held.Count > 0) Log.Write("held before capture: " + string.Join(" ", held.Select(vk => "0x" + vk.ToString("x2"))));
                 }
                 else
                 {
                     lock (gate) router.Disarm();
                     LetGo();
                 }
+                Log.Write("armed=" + shouldArm + " (active=" + active + " remoteShowing=" + remoteShowing +
+                          " suspend=" + suspendCount + " released=" + released + ")");
             }
             UpdateHook();
             if (StateChanged != null) StateChanged();
