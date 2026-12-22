@@ -223,7 +223,7 @@ def main():
         step('Ctrl+V gives the page a real paste event')
 
         equal(in_page('navigator.clipboard.readText()').strip(), '\ud55c\uae00 clip')
-        in_page("navigator.clipboard.writeText('from the host\\\\nline 2')")
+        in_page("navigator.clipboard.writeText('from the host\\nline 2')")
         wait_for(lambda: powershell('Get-Clipboard').split() == ['from', 'the', 'host', 'line', '2'], 'the clipboard')
         step('the page reads and writes the clipboard through the app')
 
