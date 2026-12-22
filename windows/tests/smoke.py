@@ -5,7 +5,7 @@ minute. Needs a Windows desktop session and only the Python standard library.
 
     python windows/tests/smoke.py [--screenshots FOLDER]
 """
-import argparse, ctypes, http.server, json, os, pathlib, queue, socket, subprocess, threading, time
+import argparse, ctypes, http.server, json, os, pathlib, queue, socket, subprocess, sys, threading, time
 from ctypes import wintypes
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -177,6 +177,7 @@ def powershell(script, **env):
 
 
 def main():
+    sys.stdout.reconfigure(encoding='utf-8')
     options = argparse.ArgumentParser()
     options.add_argument('--screenshots')
     folder = options.parse_args().screenshots
@@ -279,7 +280,7 @@ def main():
         equal(in_page('1 + 1'), 2)
         step('a link that starts another program is refused')
 
-        in_page("void setTimeout(() => { alert('from the page'); report('closed'); }, 0)")
+        in_page("void setTimeout(() => { alert('from the page'); report('closed'); }, 500)")
         wait_for(lambda: not is_armed(), 'the keyboard for the dialog')
         time.sleep(0.5)
         chord(ENTER)
